@@ -1,0 +1,10 @@
+schema: spec-driven
+context: |
+  Proyecto: Sistema Web de Reservas de Citas (SaaS Multiinquilino + RBAC)
+  Equipo: Grupo G0208 (Rodrigo Gutiérrez Lazo, Luis Antonio Vila Meza, Grecia Kyara Vila Navarro)
+  Stack: MongoDB Atlas (Mongoose), Express.js, React + Vite, Node.js
+  Estándares: Arquitectura Controller-Service-Repository, SOLID, UUID públicos, Day.js UTC/IANA, OpenSpec SDD
+rules:
+  specs:
+    - Toda especificación debe referenciar códigos HU-xxx de docs/requisitos/Historias_Usuario_Reservas_Citas_Completada.xlsx
+    - Todo escenario debe redactarse en formato Dado que / Cuando / Entonces
