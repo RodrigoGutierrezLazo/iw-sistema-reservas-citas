@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+backend/node_modules/
+frontend/node_modules/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Local persistent MongoDB fallback & runtime artifacts
+backend/.local-mongo-data/
+.local-mongo-data/
+coverage/
+*.log
+npm-debug.log*
+
+# Production builds
+dist/
+frontend/dist/
+build/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
