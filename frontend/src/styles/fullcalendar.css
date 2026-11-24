@@ -1,0 +1,70 @@
+/* Estilización de FullCalendar alineada a tokens OKLCH */
+.fc {
+  --fc-border-color: var(--border-subtle);
+  --fc-page-bg-color: var(--surface-elevated);
+  --fc-neutral-bg-color: var(--surface-subtle);
+  --fc-today-bg-color: var(--accent-primary-soft);
+  --fc-button-bg-color: var(--surface-elevated);
+  --fc-button-border-color: var(--border-subtle);
+  --fc-button-text-color: var(--ink-primary);
+  --fc-button-hover-bg-color: var(--surface-hover);
+  --fc-button-hover-border-color: var(--border-strong);
+  --fc-button-active-bg-color: var(--accent-primary);
+  --fc-button-active-border-color: var(--accent-primary);
+  --fc-event-border-color: transparent;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.fc .fc-toolbar {
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-md) !important;
+}
+
+.fc .fc-toolbar-title {
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: 700;
+  color: var(--ink-primary);
+  text-transform: capitalize;
+}
+
+.fc .fc-button {
+  min-height: 38px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  box-shadow: none !important;
+}
+
+.fc .fc-button-primary:not(:disabled).fc-button-active {
+  color: var(--on-accent);
+}
+
+.fc .fc-col-header-cell-cushion {
+  color: var(--ink-secondary);
+  font-weight: 600;
+  font-size: var(--text-sm);
+  padding: 0.5rem 0.25rem;
+  text-transform: capitalize;
+}
+
+.fc .fc-timegrid-slot-label-cushion,
+.fc .fc-daygrid-day-number {
+  color: var(--ink-secondary);
+  font-size: var(--text-xs);
+}
+
+.fc-theme-standard td,
+.fc-theme-standard th {
+  border-color: var(--border-subtle);
+}
+
+.fc-event {
+  border-radius: 6px;
+  padding: 2px 5px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}

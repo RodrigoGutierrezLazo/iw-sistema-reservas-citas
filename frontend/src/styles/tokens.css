@@ -1,0 +1,170 @@
+/* ==========================================================================
+   SISTEMA DE TOKENS OKLCH (3 CAPAS: PRIMITIVOS → SEMÁNTICOS → COMPONENTES)
+   Personalidad: Sereno · Quirúrgico · Táctil (Hue marca: 196° Petróleo)
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* Capa 1: Primitivos de matiz tintado */
+  --hue-brand: 196;
+  --alabaster-50: oklch(0.986 0.004 var(--hue-brand));
+  --alabaster-100: oklch(0.968 0.006 var(--hue-brand));
+  --alabaster-200: oklch(0.942 0.009 var(--hue-brand));
+  --alabaster-300: oklch(0.892 0.012 var(--hue-brand));
+  --slate-ink-900: oklch(0.195 0.016 var(--hue-brand));
+  --slate-ink-700: oklch(0.375 0.018 var(--hue-brand));
+  --slate-ink-500: oklch(0.475 0.015 var(--hue-brand));
+
+  --petrol-700: oklch(0.365 0.092 198);
+  --petrol-600: oklch(0.435 0.095 198);
+  --petrol-500: oklch(0.515 0.090 198);
+  --petrol-100: oklch(0.942 0.024 198);
+  --petrol-200: oklch(0.865 0.045 198);
+
+  --jade-bg: oklch(0.945 0.032 162);
+  --jade-border: oklch(0.755 0.088 162);
+  --jade-ink: oklch(0.325 0.085 162);
+
+  --amber-bg: oklch(0.955 0.038 82);
+  --amber-border: oklch(0.785 0.105 82);
+  --amber-ink: oklch(0.375 0.092 72);
+
+  --indigo-bg: oklch(0.940 0.028 245);
+  --indigo-border: oklch(0.745 0.075 245);
+  --indigo-ink: oklch(0.345 0.082 245);
+
+  --terracotta-bg: oklch(0.948 0.032 24);
+  --terracotta-border: oklch(0.735 0.105 24);
+  --terracotta-ink: oklch(0.415 0.132 24);
+
+  --plum-bg: oklch(0.940 0.024 320);
+  --plum-border: oklch(0.765 0.058 320);
+  --plum-ink: oklch(0.380 0.068 320);
+
+  /* Capa 2: Tokens semánticos */
+  --surface-canvas: var(--alabaster-100);
+  --surface-elevated: var(--alabaster-50);
+  --surface-subtle: var(--alabaster-200);
+  --surface-hover: oklch(0.922 0.011 var(--hue-brand));
+
+  --ink-primary: var(--slate-ink-900);
+  --ink-secondary: var(--slate-ink-700);
+  --ink-muted: var(--slate-ink-500);
+
+  --border-subtle: var(--alabaster-300);
+  --border-strong: oklch(0.61 0.020 var(--hue-brand));
+
+  --accent-primary: var(--petrol-600);
+  --accent-primary-hover: var(--petrol-700);
+  --accent-primary-soft: var(--petrol-100);
+  --accent-primary-ring: var(--petrol-500);
+  --on-accent: oklch(0.988 0.003 var(--hue-brand));
+
+  --danger: oklch(0.49 0.175 24);
+  --danger-bg: var(--terracotta-bg);
+  --danger-border: var(--terracotta-border);
+  --danger-ink: var(--terracotta-ink);
+
+  --success-ink: var(--jade-ink);
+  --success-bg: var(--jade-bg);
+  --success-border: var(--jade-border);
+
+  /* Capa 2b: Tipografía (escala modular fija >= 1.25 para app UI) */
+  --font-display: 'Bricolage Grotesque', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Source Sans 3', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --body-weight: 400;
+  --body-leading: 1.5;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.5625rem;
+  --text-2xl: 1.953rem;
+
+  /* Capa 2c: Espaciado 4pt */
+  --space-xs: 0.25rem;
+  --space-sm: 0.5rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2rem;
+  --space-2xl: 3rem;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --shadow-subtle: 0 1px 2px oklch(0.20 0.02 var(--hue-brand) / 0.06);
+  --shadow-overlay: 0 18px 40px -12px oklch(0.18 0.03 var(--hue-brand) / 0.18);
+
+  --z-sticky: 20;
+  --z-header: 30;
+  --z-drawer: 40;
+  --z-toast: 60;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 150ms;
+  --duration-base: 240ms;
+}
+
+/* Modo oscuro calibrado (sin negro puro, jerarquía por luminosidad de superficie) */
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --surface-canvas: oklch(0.155 0.012 var(--hue-brand));
+  --surface-elevated: oklch(0.195 0.014 var(--hue-brand));
+  --surface-subtle: oklch(0.235 0.015 var(--hue-brand));
+  --surface-hover: oklch(0.265 0.016 var(--hue-brand));
+
+  --ink-primary: oklch(0.935 0.008 var(--hue-brand));
+  --ink-secondary: oklch(0.775 0.014 var(--hue-brand));
+  --ink-muted: oklch(0.675 0.014 var(--hue-brand));
+
+  --border-subtle: oklch(0.295 0.016 var(--hue-brand));
+  --border-strong: oklch(0.465 0.022 var(--hue-brand));
+
+  --accent-primary: oklch(0.665 0.095 198);
+  --accent-primary-hover: oklch(0.725 0.095 198);
+  --accent-primary-soft: oklch(0.255 0.042 198);
+  --accent-primary-ring: oklch(0.725 0.095 198);
+  --on-accent: oklch(0.145 0.016 198);
+
+  --jade-bg: oklch(0.245 0.045 162);
+  --jade-border: oklch(0.44 0.080 162);
+  --jade-ink: oklch(0.84 0.075 162);
+
+  --amber-bg: oklch(0.255 0.045 82);
+  --amber-border: oklch(0.48 0.095 82);
+  --amber-ink: oklch(0.87 0.085 82);
+
+  --indigo-bg: oklch(0.245 0.040 245);
+  --indigo-border: oklch(0.46 0.075 245);
+  --indigo-ink: oklch(0.84 0.068 245);
+
+  --terracotta-bg: oklch(0.255 0.055 24);
+  --terracotta-border: oklch(0.50 0.115 24);
+  --terracotta-ink: oklch(0.86 0.095 24);
+
+  --plum-bg: oklch(0.245 0.040 320);
+  --plum-border: oklch(0.46 0.065 320);
+  --plum-ink: oklch(0.85 0.065 320);
+
+  --danger: oklch(0.68 0.145 24);
+  --danger-bg: var(--terracotta-bg);
+  --danger-border: var(--terracotta-border);
+  --danger-ink: var(--terracotta-ink);
+
+  --success-ink: var(--jade-ink);
+  --success-bg: var(--jade-bg);
+  --success-border: var(--jade-border);
+
+  --body-weight: 350;
+  --body-leading: 1.56;
+
+  --shadow-subtle: none;
+  --shadow-overlay: 0 20px 44px -12px oklch(0.05 0.01 var(--hue-brand) / 0.65);
+}
