@@ -24,7 +24,7 @@ export async function confirmAction({
   isDestructive = true,
 }) {
   const result = await Swal.fire({
-    title,
+    titleText: title,
     text,
     icon: isDestructive ? 'warning' : 'question',
     showCancelButton: true,

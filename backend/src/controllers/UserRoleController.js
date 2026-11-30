@@ -19,7 +19,7 @@ export class UserRoleController {
     const data = await this.userRoleService.updateUserRole(
       req.auth,
       req.params.uuid,
-      req.body?.role,
+      req.body || {},
     );
     res.status(200).json({ status: 'ok', data });
   });

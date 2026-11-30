@@ -47,6 +47,11 @@ export class AppointmentRepository extends BaseTenantRepository {
     return this.count(tenantId, { clientUuid });
   }
 
+  async findClientUuidsForProfessional(tenantId, professionalUuid) {
+    if (!professionalUuid) return [];
+    return this.model.distinct('clientUuid', this.scopedFilter(tenantId, { professionalUuid }));
+  }
+
   async countFuturePendingByProfessional(tenantId, professionalUuid, nowDate) {
     return this.count(tenantId, {
       professionalUuid,

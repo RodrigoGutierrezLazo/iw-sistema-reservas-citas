@@ -1,4 +1,3 @@
-import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/AppError.js';
 
@@ -14,39 +13,10 @@ export function extractToken(req) {
   return null;
 }
 
-export function createAuthMiddleware(userRepo) {
+export function createAuthMiddleware(authService) {
   return async (req, _res, next) => {
     try {
-      const token = extractToken(req);
-      if (!token) {
-        return next(AppError.unauthorized('Sesión no autenticada', 'TOKEN_MISSING'));
-      }
-
-      let payload;
-      try {
-        payload = jwt.verify(token, env.jwtSecret);
-      } catch {
-        return next(AppError.unauthorized('Tu sesión es inválida o ha expirado', 'TOKEN_INVALID'));
-      }
-
-      if (!payload?.sub || !payload?.tenantId) {
-        return next(AppError.unauthorized('Token sin contexto de identidad válido', 'TOKEN_INVALID'));
-      }
-
-      const user = await userRepo.findActiveByUuidWithVersion(payload.tenantId, payload.sub);
-      if (!user || Number(user.tokenVersion || 0) !== Number(payload.tv || 0)) {
-        return next(AppError.unauthorized('La sesión ya fue cerrada o revocada', 'SESSION_REVOKED'));
-      }
-
-      req.auth = {
-        userUuid: user.uuid,
-        tenantId: user.tenantId,
-        role: user.role,
-        professionalUuid: user.professionalUuid || null,
-        clientUuid: user.clientUuid || null,
-        name: user.name,
-        email: user.email,
-      };
+      req.auth = await authService.authenticate(extractToken(req));
       return next();
     } catch (err) {
       return next(err);

@@ -71,6 +71,17 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   ],
 };
 
+const ADMIN_PERMISSIONS = ['users:manage', 'roles:manage', 'appointments:delete'];
+
+export function getAssignablePermissions(role) {
+  if (role === 'admin') return ALL_PERMISSIONS;
+  if (role === 'recepcionista') {
+    return ALL_PERMISSIONS.filter((permission) => !ADMIN_PERMISSIONS.includes(permission));
+  }
+  if (role === 'profesional' || role === 'cliente') return DEFAULT_ROLE_PERMISSIONS[role];
+  return [];
+}
+
 /**
  * Política de autorización centralizada (RNF-04 / RNF-06 / HU-044 / HU-045 / HU-056).
  * Denegación por defecto: toda operación en capa de servicios valida permisos aquí.
@@ -85,10 +96,10 @@ export class AuthorizationPolicy {
       return [];
     }
     const stored = await this.rolePolicyRepo.findByRole(tenantId, role);
-    if (stored && Array.isArray(stored.permissions)) {
-      return stored.permissions;
-    }
-    return DEFAULT_ROLE_PERMISSIONS[role] || [];
+    const assignable = getAssignablePermissions(role);
+    return Array.isArray(stored?.permissions)
+      ? stored.permissions.filter((permission) => assignable.includes(permission))
+      : [];
   }
 
   async hasPermission(actor, permission) {

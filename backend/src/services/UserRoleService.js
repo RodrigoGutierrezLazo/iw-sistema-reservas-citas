@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import { toRolePolicyDto, toUserDto } from '../dtos/mappers.js';
 import {
   ALL_PERMISSIONS,
-  DEFAULT_ROLE_PERMISSIONS,
+  getAssignablePermissions,
   ROLES,
 } from '../policies/AuthorizationPolicy.js';
 import { AppError } from '../utils/AppError.js';
@@ -39,6 +39,35 @@ export class UserRoleService {
     return users.map(toUserDto);
   }
 
+  async resolveProfileUuid(repository, tenantId, uuid, field, profile) {
+    if (uuid == null) {
+      const created = await repository.create(tenantId, { ...profile, active: true });
+      return created.uuid;
+    }
+    const existing = await repository.findByUuid(tenantId, assertUuid(uuid, field));
+    if (!existing?.active) throw AppError.notFound('Ficha activa no encontrada en esta organización');
+    return existing.uuid;
+  }
+
+  async resolveRoleLinks(tenantId, role, { professionalUuid, clientUuid }, { name, email, phone, specialty }) {
+    if ((role !== 'profesional' && professionalUuid != null) || (role !== 'cliente' && clientUuid != null)) {
+      throw AppError.unprocessable('La ficha indicada no corresponde al rol de la cuenta');
+    }
+
+    const links = { professionalUuid: null, clientUuid: null };
+    if (role === 'profesional') {
+      links.professionalUuid = await this.resolveProfileUuid(this.professionalRepo, tenantId, professionalUuid, 'professionalUuid', {
+        name, email, phone, specialty: cleanString(specialty) || 'Atención General',
+      });
+    }
+    if (role === 'cliente') {
+      links.clientUuid = await this.resolveProfileUuid(this.clientRepo, tenantId, clientUuid, 'clientUuid', {
+        name, email, phone, notes: 'Cuenta creada desde administración',
+      });
+    }
+    return links;
+  }
+
   async createUser(actor, payload) {
     await this.authorizationPolicy.authorize(actor, 'users:manage');
     const name = assertNonEmptyName(payload.name, 'name', 120);
@@ -61,33 +90,9 @@ export class UserRoleService {
       });
     }
 
-    let professionalUuid = payload.professionalUuid
-      ? assertUuid(payload.professionalUuid, 'professionalUuid')
-      : null;
-    let clientUuid = payload.clientUuid ? assertUuid(payload.clientUuid, 'clientUuid') : null;
-
-    if (role === 'profesional' && !professionalUuid) {
-      const prof = await this.professionalRepo.create(actor.tenantId, {
-        name,
-        email,
-        phone,
-        specialty: cleanString(payload.specialty) || 'Atención General',
-        active: true,
-      });
-      professionalUuid = prof.uuid;
-    }
-
-    if (role === 'cliente' && !clientUuid) {
-      const cli = await this.clientRepo.create(actor.tenantId, {
-        name,
-        email,
-        phone,
-        notes: 'Cuenta creada desde administración',
-        active: true,
-      });
-      clientUuid = cli.uuid;
-    }
-
+    const links = await this.resolveRoleLinks(actor.tenantId, role, payload, {
+      name, email, phone, specialty: payload.specialty,
+    });
     const passwordHash = await bcrypt.hash(rawPassword, 12);
     const created = await this.userRepo.create(actor.tenantId, {
       name,
@@ -95,15 +100,14 @@ export class UserRoleService {
       phone,
       passwordHash,
       role,
-      professionalUuid,
-      clientUuid,
+      ...links,
       active: true,
       tokenVersion: 0,
     });
     return toUserDto(created);
   }
 
-  async updateUserRole(actor, userUuid, role) {
+  async updateUserRole(actor, userUuid, { role, professionalUuid, clientUuid }) {
     await this.authorizationPolicy.authorize(actor, 'users:manage');
     const cleanUuid = assertUuid(userUuid, 'userUuid');
     const nextRole = cleanString(role);
@@ -126,10 +130,15 @@ export class UserRoleService {
       }
     }
 
+    const sameRole = existing.role === nextRole;
+    const links = await this.resolveRoleLinks(actor.tenantId, nextRole, {
+      professionalUuid: professionalUuid ?? (sameRole && nextRole === 'profesional' ? existing.professionalUuid : null),
+      clientUuid: clientUuid ?? (sameRole && nextRole === 'cliente' ? existing.clientUuid : null),
+    }, existing);
     const updated = await this.userRepo.updateByUuid(
       actor.tenantId,
       cleanUuid,
-      { role: nextRole },
+      { role: nextRole, ...links },
       '-_id -passwordHash',
     );
     return toUserDto(updated);
@@ -138,14 +147,15 @@ export class UserRoleService {
   async updateUserStatus(actor, userUuid, active) {
     await this.authorizationPolicy.authorize(actor, 'users:manage');
     const cleanUuid = assertUuid(userUuid, 'userUuid');
-    const nextActive = Boolean(active);
+    if (typeof active !== 'boolean') throw AppError.unprocessable('active debe ser un valor booleano');
 
     const existing = await this.userRepo.findByUuid(actor.tenantId, cleanUuid, '-_id -passwordHash');
     if (!existing) {
       throw AppError.notFound('Usuario no encontrado en esta organización');
     }
+    if (existing.active === active) return toUserDto(existing);
 
-    if (existing.role === 'admin' && !nextActive && existing.active) {
+    if (existing.role === 'admin' && !active && existing.active) {
       const adminsCount = await this.userRepo.countActiveAdmins(actor.tenantId);
       if (adminsCount <= 1) {
         throw AppError.conflict(
@@ -155,12 +165,7 @@ export class UserRoleService {
       }
     }
 
-    const updated = await this.userRepo.updateByUuid(
-      actor.tenantId,
-      cleanUuid,
-      { active: nextActive },
-      '-_id -passwordHash',
-    );
+    const updated = await this.userRepo.setActiveAndRevokeSessions(actor.tenantId, cleanUuid, active);
     return toUserDto(updated);
   }
 
@@ -169,12 +174,13 @@ export class UserRoleService {
     const policies = await Promise.all(
       ROLES.map(async (role) => {
         const stored = await this.rolePolicyRepo.findByRole(actor.tenantId, role);
-        if (stored) return toRolePolicyDto(stored);
+        const assignable = getAssignablePermissions(role);
         return {
-          uuid: null,
+          uuid: stored?.uuid || null,
           tenantId: actor.tenantId,
           role,
-          permissions: [...(DEFAULT_ROLE_PERMISSIONS[role] || [])],
+          permissions: (stored?.permissions || []).filter((permission) => assignable.includes(permission)),
+          assignable,
         };
       }),
     );
@@ -195,8 +201,11 @@ export class UserRoleService {
       throw AppError.unprocessable('permissions debe ser un arreglo de permisos');
     }
 
-    const validSet = new Set(ALL_PERMISSIONS);
-    const sanitized = [...new Set(permissions.filter((p) => validSet.has(p)))];
+    const assignable = getAssignablePermissions(cleanRole);
+    if (permissions.some((permission) => !assignable.includes(permission))) {
+      throw AppError.unprocessable('La lista contiene permisos desconocidos o incompatibles con el rol');
+    }
+    const sanitized = [...new Set(permissions)];
 
     if (cleanRole === 'admin') {
       for (const critical of ['roles:manage', 'users:manage']) {

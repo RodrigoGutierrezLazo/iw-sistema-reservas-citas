@@ -1,4 +1,4 @@
-import { toClientDto } from '../dtos/mappers.js';
+import { toClientContactDto, toClientDto } from '../dtos/mappers.js';
 import { AppError } from '../utils/AppError.js';
 import { assertUuid, cleanString, validatePersonContact } from '../validators/domainValidators.js';
 
@@ -11,27 +11,39 @@ export class ClientService {
 
   async list(actor, { search = '', page = 1, limit = 20 } = {}) {
     await this.authorizationPolicy.authorize(actor, 'clients:read');
-    const result = await this.clientRepo.searchPaginated(actor.tenantId, { search, page, limit });
+    const isProfessional = actor.role === 'profesional';
+    const clientUuids = isProfessional
+      ? await this.appointmentRepo.findClientUuidsForProfessional(actor.tenantId, actor.professionalUuid)
+      : undefined;
+    const result = await this.clientRepo.searchPaginated(actor.tenantId, { search, page, limit, clientUuids });
     return {
-      items: result.items.map(toClientDto),
+      items: result.items.map(isProfessional ? toClientContactDto : toClientDto),
       pagination: result.pagination,
     };
   }
 
   async getByUuid(actor, uuid) {
     const cleanUuid = assertUuid(uuid, 'clientUuid');
-    if (actor.role === 'cliente' && actor.clientUuid === cleanUuid) {
-      const ownClient = await this.clientRepo.findByUuid(actor.tenantId, cleanUuid);
-      if (!ownClient) throw AppError.notFound('Cliente no encontrado');
-      return toClientDto(ownClient);
+    if (actor.role === 'cliente') {
+      await this.authorizationPolicy.authorize(actor, 'appointments:read:own');
+      if (actor.clientUuid !== cleanUuid) throw AppError.notFound('Cliente no encontrado');
+    } else {
+      await this.authorizationPolicy.authorize(actor, 'clients:read');
     }
 
-    await this.authorizationPolicy.authorize(actor, 'clients:read');
+    const isProfessional = actor.role === 'profesional';
+    if (isProfessional) {
+      const hasClient = actor.professionalUuid && await this.appointmentRepo.count(actor.tenantId, {
+        clientUuid: cleanUuid,
+        professionalUuid: actor.professionalUuid,
+      });
+      if (!hasClient) throw AppError.notFound('Cliente no encontrado');
+    }
     const client = await this.clientRepo.findByUuid(actor.tenantId, cleanUuid);
     if (!client) {
       throw AppError.notFound('Cliente no encontrado en esta organización');
     }
-    return toClientDto(client);
+    return isProfessional ? toClientContactDto(client) : toClientDto(client);
   }
 
   async create(actor, payload) {

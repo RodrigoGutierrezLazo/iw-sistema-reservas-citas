@@ -10,7 +10,9 @@ export async function connectDatabase({ uriOverride = null } = {}) {
     return { mode: connectionMode, uri: mongoose.connection.host };
   }
 
-  let targetUri = uriOverride || env.mongodbUri;
+  const isTest = env.nodeEnv === 'test';
+  // El modo test siempre inicia una instancia propia antes de cargar datos de prueba.
+  let targetUri = isTest ? null : uriOverride || env.mongodbUri;
 
   if (targetUri) {
     connectionMode = targetUri.includes('mongodb+srv://') ? 'atlas' : 'external-mongo';
@@ -21,23 +23,24 @@ export async function connectDatabase({ uriOverride = null } = {}) {
 
     const { MongoMemoryServer } = await import('mongodb-memory-server');
 
-    if (env.nodeEnv === 'test') {
+    const dbName = isTest ? 'reservas_saas_test' : 'reservas_saas';
+    if (isTest) {
       memoryServer = await MongoMemoryServer.create({
-        instance: { dbName: 'reservas_saas_test' },
+        instance: { dbName },
       });
       connectionMode = 'memory-test';
     } else {
       await fs.mkdir(env.localMongoPath, { recursive: true });
       memoryServer = await MongoMemoryServer.create({
         instance: {
-          dbName: 'reservas_saas',
+          dbName,
           dbPath: env.localMongoPath,
           storageEngine: 'wiredTiger',
         },
       });
       connectionMode = 'local-wiredtiger';
     }
-    targetUri = memoryServer.getUri('reservas_saas');
+    targetUri = memoryServer.getUri(dbName);
   }
 
   await mongoose.connect(targetUri, {

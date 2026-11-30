@@ -50,7 +50,7 @@ export function createApiRouter(container) {
 
   // Clients
   router.get('/clients', can('clients:read'), clientController.list);
-  router.get('/clients/:uuid', clientController.getByUuid);
+  router.get('/clients/:uuid', can('clients:read', 'appointments:read:own'), clientController.getByUuid);
   router.post('/clients', can('clients:create'), clientController.create);
   router.patch('/clients/:uuid', can('clients:update'), clientController.update);
   router.delete('/clients/:uuid', can('clients:delete'), clientController.remove);

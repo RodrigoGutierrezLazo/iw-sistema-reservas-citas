@@ -27,14 +27,20 @@ export function toUserDto(doc) {
   };
 }
 
-export function toClientDto(doc) {
-  if (!doc) return null;
+export function toClientContactDto(doc) {
   return {
     uuid: doc.uuid,
-    tenantId: doc.tenantId,
     name: doc.name,
     email: doc.email || '',
     phone: doc.phone || '',
+  };
+}
+
+export function toClientDto(doc) {
+  if (!doc) return null;
+  return {
+    ...toClientContactDto(doc),
+    tenantId: doc.tenantId,
     notes: doc.notes || '',
     active: Boolean(doc.active),
     createdAt: doc.createdAt ? new Date(doc.createdAt).toISOString() : undefined,
@@ -45,13 +51,10 @@ export function toClientDto(doc) {
 export function toProfessionalDto(doc) {
   if (!doc) return null;
   return {
-    uuid: doc.uuid,
+    ...toProfessionalCatalogDto(doc),
     tenantId: doc.tenantId,
-    name: doc.name,
-    specialty: doc.specialty || '',
     email: doc.email || '',
     phone: doc.phone || '',
-    active: Boolean(doc.active),
     schedules: (doc.schedules || []).map((item) => ({
       dayOfWeek: item.dayOfWeek,
       startTime: item.startTime,
@@ -65,6 +68,15 @@ export function toProfessionalDto(doc) {
       reason: abs.reason || '',
     })),
     createdAt: doc.createdAt ? new Date(doc.createdAt).toISOString() : undefined,
+  };
+}
+
+export function toProfessionalCatalogDto(doc) {
+  return {
+    uuid: doc.uuid,
+    name: doc.name,
+    specialty: doc.specialty || '',
+    active: Boolean(doc.active),
   };
 }
 
@@ -95,9 +107,7 @@ export function toAppointmentDto(doc, lookups = {}) {
     clientUuid: doc.clientUuid,
     professionalUuid: doc.professionalUuid,
     serviceUuid: doc.serviceUuid,
-    client: client
-      ? { uuid: client.uuid, name: client.name, email: client.email || '', phone: client.phone || '' }
-      : undefined,
+    client: client ? toClientContactDto(client) : undefined,
     professional: professional
       ? { uuid: professional.uuid, name: professional.name, specialty: professional.specialty || '' }
       : undefined,

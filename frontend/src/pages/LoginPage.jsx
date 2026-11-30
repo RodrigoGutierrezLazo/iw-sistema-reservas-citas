@@ -21,7 +21,8 @@ export default function LoginPage() {
   const { liveError, validateAndFocus } = useFormValidation(formRef);
 
   const [tenants, setTenants] = useState([]);
-  const [organizationSlug, setOrganizationSlug] = useState('clinica-aurora');
+  const [demoPassword, setDemoPassword] = useState('');
+  const [organizationSlug, setOrganizationSlug] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -41,12 +42,11 @@ export default function LoginPage() {
       .then((res) => {
         const list = res.data || [];
         setTenants(list);
-        if (list.length && !organizationSlug) {
-          setOrganizationSlug(list[0].slug);
-        }
+        setDemoPassword(res.demoPassword || '');
+        if (list.length) setOrganizationSlug((current) => current || list[0].slug);
       })
       .catch(() => {
-        // Mantiene valor por defecto si falla la precarga
+        // El acceso por identificador de organización sigue disponible.
       });
   }, []);
 
@@ -62,7 +62,7 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       const data = await login({
-        organizationSlug,
+        organizationSlug: organizationSlug.trim(),
         email: email.trim(),
         password,
       });
@@ -79,7 +79,7 @@ export default function LoginPage() {
   const fillDemoAccount = (slug, demoEmail) => {
     setOrganizationSlug(slug);
     setEmail(demoEmail);
-    setPassword('Demo2026!');
+    setPassword(demoPassword);
     setServerError('');
     if (formRef.current) {
       formRef.current.querySelectorAll('input, select').forEach((el) => {
@@ -118,41 +118,43 @@ export default function LoginPage() {
             </p>
           </div>
 
-          <div className="demo-tenants-grid">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)' }}>
-              <Sparkles size={16} aria-hidden="true" style={{ color: 'var(--accent-primary)' }} />
-              <h2 style={{ fontSize: 'var(--text-base)' }}>
-                Acceso rápido demo (contraseña: <code className="mono">Demo2026!</code>)
-              </h2>
-            </div>
-
-            {tenants.map((org) => (
-              <div key={org.uuid} className="demo-org-box">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-sm)' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-xs)' }}>
-                    <Building2 size={16} aria-hidden="true" style={{ color: 'var(--accent-primary)' }} />
-                    <strong style={{ fontSize: 'var(--text-sm)' }}>{org.name}</strong>
-                  </div>
-                  <span className="uuid-chip">{org.slug}</span>
-                </div>
-                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
-                  {org.industry} · {org.timezone} · {org.currency}
-                </span>
-                <div className="demo-role-pills">
-                  {(org.demoAccounts || []).map((acc) => (
-                    <button
-                      key={acc.uuid}
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => fillDemoAccount(org.slug, acc.email)}
-                    >
-                      {ROLE_LABELS[acc.role] || acc.role}
-                    </button>
-                  ))}
-                </div>
+          {tenants.length > 0 && (
+            <div className="demo-tenants-grid">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)' }}>
+                <Sparkles size={16} aria-hidden="true" style={{ color: 'var(--accent-primary)' }} />
+                <h2 style={{ fontSize: 'var(--text-base)' }}>
+                  Acceso rápido demo (contraseña: <code className="mono">{demoPassword}</code>)
+                </h2>
               </div>
-            ))}
-          </div>
+
+              {tenants.map((org) => (
+                <div key={org.slug} className="demo-org-box">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-sm)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-xs)' }}>
+                      <Building2 size={16} aria-hidden="true" style={{ color: 'var(--accent-primary)' }} />
+                      <strong style={{ fontSize: 'var(--text-sm)' }}>{org.name}</strong>
+                    </div>
+                    <span className="uuid-chip">{org.slug}</span>
+                  </div>
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
+                    {org.industry} · {org.timezone} · {org.currency}
+                  </span>
+                  <div className="demo-role-pills">
+                    {org.demoAccounts.map((account) => (
+                      <button
+                        key={account.email}
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => fillDemoAccount(org.slug, account.email)}
+                      >
+                        {ROLE_LABELS[account.role] || account.role}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <footer style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-md)', fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
@@ -172,7 +174,7 @@ export default function LoginPage() {
           <div style={{ display: 'grid', gap: 'var(--space-xs)' }}>
             <h2>Iniciar sesión</h2>
             <p style={{ color: 'var(--ink-secondary)', fontSize: 'var(--text-sm)' }}>
-              Selecciona tu organización e ingresa tus credenciales para acceder a tu espacio aislado.
+              Indica tu organización e ingresa tus credenciales para acceder a tu espacio aislado.
             </p>
           </div>
 
@@ -181,30 +183,36 @@ export default function LoginPage() {
               <label htmlFor="login-org" className="field-label">
                 Organización <span aria-hidden="true">*</span>
               </label>
-              <select
-                id="login-org"
-                name="organizationSlug"
-                className="field-control"
-                value={organizationSlug}
-                onChange={(e) => setOrganizationSlug(e.target.value)}
-                required
-                data-error="login-org-error"
-              >
-                {tenants.length === 0 ? (
-                  <>
-                    <option value="clinica-aurora">Clínica Dental Aurora</option>
-                    <option value="barberia-nordica">Barbería Nórdica Studio</option>
-                  </>
-                ) : (
-                  tenants.map((org) => (
-                    <option key={org.uuid} value={org.slug}>
-                      {org.name} ({org.industry})
-                    </option>
-                  ))
-                )}
-              </select>
+              {tenants.length > 0 ? (
+                <select
+                  id="login-org"
+                  name="organizationSlug"
+                  className="field-control"
+                  value={organizationSlug}
+                  onChange={(e) => setOrganizationSlug(e.target.value)}
+                  required
+                  data-error="login-org-error"
+                >
+                  {tenants.map((org) => (
+                    <option key={org.slug} value={org.slug}>{org.name} ({org.industry})</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id="login-org"
+                  name="organizationSlug"
+                  className="field-control"
+                  value={organizationSlug}
+                  onChange={(e) => setOrganizationSlug(e.target.value)}
+                  required
+                  autoCapitalize="none"
+                  spellCheck="false"
+                  placeholder="Identificador de la organización"
+                  data-error="login-org-error"
+                />
+              )}
               <div id="login-org-error" className="field-error" hidden>
-                Selecciona una organización válida.
+                Indica una organización válida.
               </div>
             </div>
 
@@ -230,7 +238,7 @@ export default function LoginPage() {
                 enterKeyHint="next"
                 aria-describedby="login-email-hint"
                 data-error="login-email-error"
-                placeholder="admin@aurora.pe"
+                placeholder="nombre@organizacion.pe"
               />
               <div id="login-email-error" className="field-error" hidden>
                 Ingresa un correo electrónico válido.

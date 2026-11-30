@@ -38,7 +38,6 @@ export function buildContainer() {
   const notificationRepo = new NotificationRepository();
 
   const authorizationPolicy = new AuthorizationPolicy(rolePolicyRepo);
-  const authMiddleware = createAuthMiddleware(userRepo);
 
   const notificationService = new NotificationService({
     notificationRepo,
@@ -52,6 +51,7 @@ export function buildContainer() {
     authorizationPolicy,
     notificationRepo,
   });
+  const authMiddleware = createAuthMiddleware(authService);
 
   const clientService = new ClientService({
     clientRepo,
@@ -129,7 +129,7 @@ export function buildContainer() {
       notificationService,
     },
     controllers: {
-      authController: new AuthController(authService, userRepo),
+      authController: new AuthController(authService),
       clientController: new ClientController(clientService),
       professionalController: new ProfessionalController(professionalService),
       serviceController: new ServiceController(serviceCatalogService),

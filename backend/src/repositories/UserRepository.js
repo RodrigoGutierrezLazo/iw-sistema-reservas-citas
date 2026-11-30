@@ -30,15 +30,26 @@ export class UserRepository extends BaseTenantRepository {
       .lean();
   }
 
+  async setActiveAndRevokeSessions(tenantId, uuid, active) {
+    return this.model
+      .findOneAndUpdate(
+        this.scopedFilter(tenantId, { uuid }),
+        { $set: { active }, $inc: { tokenVersion: 1 } },
+        { new: true, runValidators: true },
+      )
+      .select('-_id -passwordHash')
+      .lean();
+  }
+
   async countActiveAdmins(tenantId) {
     return this.count(tenantId, { role: 'admin', active: true });
   }
 
   async findUsersLinkedToProfessional(tenantId, professionalUuid) {
-    return this.findMany(tenantId, { professionalUuid, active: true }, { select: '-_id -passwordHash' });
+    return this.findMany(tenantId, { professionalUuid, role: 'profesional', active: true }, { select: '-_id -passwordHash' });
   }
 
   async findUsersLinkedToClient(tenantId, clientUuid) {
-    return this.findMany(tenantId, { clientUuid, active: true }, { select: '-_id -passwordHash' });
+    return this.findMany(tenantId, { clientUuid, role: 'cliente', active: true }, { select: '-_id -passwordHash' });
   }
 }

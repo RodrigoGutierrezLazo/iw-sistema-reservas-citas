@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { toProfessionalDto } from '../dtos/mappers.js';
+import { toProfessionalCatalogDto, toProfessionalDto } from '../dtos/mappers.js';
 import { AppError } from '../utils/AppError.js';
 import {
   assertNonEmptyName,
@@ -22,17 +22,17 @@ export class ProfessionalService {
     const canManage = await this.authorizationPolicy.hasPermission(actor, 'professionals:manage');
     const filter = includeInactive && canManage ? {} : { active: true };
     const items = await this.professionalRepo.findMany(actor.tenantId, filter, { sort: { name: 1 } });
-    return items.map(toProfessionalDto);
+    return items.map(actor.role === 'cliente' ? toProfessionalCatalogDto : toProfessionalDto);
   }
 
   async getByUuid(actor, uuid) {
     await this.authorizationPolicy.authorize(actor, 'professionals:read');
     const cleanUuid = assertUuid(uuid, 'professionalUuid');
     const prof = await this.professionalRepo.findByUuid(actor.tenantId, cleanUuid);
-    if (!prof) {
+    if (!prof || (actor.role === 'cliente' && !prof.active)) {
       throw AppError.notFound('Profesional no encontrado en esta organización');
     }
-    return toProfessionalDto(prof);
+    return actor.role === 'cliente' ? toProfessionalCatalogDto(prof) : toProfessionalDto(prof);
   }
 
   async create(actor, payload) {

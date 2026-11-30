@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import { DEMO_ORGANIZATIONS, DEMO_PASSWORD } from '../config/demo.js';
+import { getDatabaseStatus } from '../config/db.js';
+import { env } from '../config/env.js';
 import { Appointment } from '../models/Appointment.js';
 import { Client } from '../models/Client.js';
 import { Notification } from '../models/Notification.js';
@@ -36,6 +39,12 @@ function ymdOffset(tz, daysOffset) {
 }
 
 export async function seedDatabase({ forceReset = false } = {}) {
+  const { mode } = getDatabaseStatus();
+  const isLocalDemo = env.demoEnabled && mode === 'local-wiredtiger';
+  const isTemporaryTest = env.nodeEnv === 'test' && mode === 'memory-test';
+  if (!isLocalDemo && !isTemporaryTest) {
+    throw new Error('El sembrado de demostración está deshabilitado en este entorno');
+  }
   const existingOrgs = await Organization.countDocuments();
   if (existingOrgs > 0 && !forceReset) {
     return { skipped: true, organizations: existingOrgs };
@@ -54,17 +63,15 @@ export async function seedDatabase({ forceReset = false } = {}) {
     ]);
   }
 
-  const passwordHash = await bcrypt.hash('Demo2026!', 12);
+  const passwordHash = await bcrypt.hash(DEMO_PASSWORD, 12);
+  const [{ accounts: auroraAccounts, ...auroraInfo }, { accounts: nordicaAccounts, ...nordicaInfo }] =
+    DEMO_ORGANIZATIONS;
 
   // =========================================================================
   // INQUILINO 1: CLÍNICA DENTAL AURORA
   // =========================================================================
   const aurora = await Organization.create({
-    slug: 'clinica-aurora',
-    name: 'Clínica Dental Aurora',
-    industry: 'Salud y Odontología',
-    timezone: 'America/Lima',
-    currency: 'PEN',
+    ...auroraInfo,
     active: true,
   });
 
@@ -202,7 +209,7 @@ export async function seedDatabase({ forceReset = false } = {}) {
     {
       tenantId: aurora.uuid,
       name: 'Rodrigo Gutiérrez (Admin Aurora)',
-      email: 'admin@aurora.pe',
+      email: auroraAccounts.admin,
       phone: '+51 984 000 001',
       passwordHash,
       role: 'admin',
@@ -211,7 +218,7 @@ export async function seedDatabase({ forceReset = false } = {}) {
     {
       tenantId: aurora.uuid,
       name: 'Grecia Vila (Recepción Aurora)',
-      email: 'recepcion@aurora.pe',
+      email: auroraAccounts.recepcionista,
       phone: '+51 984 000 002',
       passwordHash,
       role: 'recepcionista',
@@ -220,7 +227,7 @@ export async function seedDatabase({ forceReset = false } = {}) {
     {
       tenantId: aurora.uuid,
       name: 'Dra. Valeria Mendoza',
-      email: 'dra.mendoza@aurora.pe',
+      email: auroraAccounts.profesional,
       phone: '+51 984 112 201',
       passwordHash,
       role: 'profesional',
@@ -230,7 +237,7 @@ export async function seedDatabase({ forceReset = false } = {}) {
     {
       tenantId: aurora.uuid,
       name: 'Lucía Paredes Quispe',
-      email: 'lucia.paredes@correo.pe',
+      email: auroraAccounts.cliente,
       phone: '+51 991 200 101',
       passwordHash,
       role: 'cliente',
@@ -307,11 +314,7 @@ export async function seedDatabase({ forceReset = false } = {}) {
   // INQUILINO 2: BARBERÍA NÓRDICA STUDIO (AISLAMIENTO MULTI-TENANT)
   // =========================================================================
   const nordica = await Organization.create({
-    slug: 'barberia-nordica',
-    name: 'Barbería Nórdica Studio',
-    industry: 'Estética Masculina y Barbería',
-    timezone: 'America/Lima',
-    currency: 'PEN',
+    ...nordicaInfo,
     active: true,
   });
 
@@ -407,7 +410,7 @@ export async function seedDatabase({ forceReset = false } = {}) {
     {
       tenantId: nordica.uuid,
       name: 'Luis Vila (Admin Nórdica)',
-      email: 'admin@nordica.pe',
+      email: nordicaAccounts.admin,
       phone: '+51 977 000 001',
       passwordHash,
       role: 'admin',
@@ -416,7 +419,7 @@ export async function seedDatabase({ forceReset = false } = {}) {
     {
       tenantId: nordica.uuid,
       name: 'Valeria Rojas (Recepción Nórdica)',
-      email: 'recepcion@nordica.pe',
+      email: nordicaAccounts.recepcionista,
       phone: '+51 977 000 002',
       passwordHash,
       role: 'recepcionista',
@@ -425,7 +428,7 @@ export async function seedDatabase({ forceReset = false } = {}) {
     {
       tenantId: nordica.uuid,
       name: 'Mateo Vega',
-      email: 'mateo.vega@nordica.pe',
+      email: nordicaAccounts.profesional,
       phone: '+51 977 330 401',
       passwordHash,
       role: 'profesional',
@@ -435,7 +438,7 @@ export async function seedDatabase({ forceReset = false } = {}) {
     {
       tenantId: nordica.uuid,
       name: 'Diego Salazar Ramos',
-      email: 'diego.salazar@correo.pe',
+      email: nordicaAccounts.cliente,
       phone: '+51 966 410 801',
       passwordHash,
       role: 'cliente',

@@ -6,8 +6,9 @@ export class ClientRepository extends BaseTenantRepository {
     super(Client);
   }
 
-  async searchPaginated(tenantId, { search = '', page = 1, limit = 20 } = {}) {
+  async searchPaginated(tenantId, { search = '', page = 1, limit = 20, clientUuids } = {}) {
     const filter = { active: true };
+    if (clientUuids) filter.uuid = { $in: clientUuids };
     if (search && search.trim()) {
       const escaped = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const regex = new RegExp(escaped, 'i');

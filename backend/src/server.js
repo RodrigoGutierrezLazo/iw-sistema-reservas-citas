@@ -5,15 +5,14 @@ import { seedDatabase } from './seeds/seed.js';
 
 async function bootstrap() {
   const dbInfo = await connectDatabase();
-  const seedInfo = await seedDatabase({ forceReset: false });
+  const seedInfo = env.demoEnabled ? await seedDatabase() : null;
 
   const { app } = createApp();
   const server = app.listen(env.port, () => {
     console.log(
-      `[API] Servidor escuchando en http://localhost:${env.port}/api/v1 (DB: ${dbInfo.mode}, seed: ${
-        seedInfo.skipped ? 'existente' : 'inicializado'
-      })`,
+      `[API] Servidor escuchando en http://localhost:${server.address().port}/api/v1 (DB: ${dbInfo.mode})`,
     );
+    if (seedInfo) console.log(`[Demo] Datos ${seedInfo.skipped ? 'existentes' : 'inicializados'}`);
   });
 
   async function gracefulShutdown(signal) {

@@ -70,7 +70,7 @@ Plataforma web full-stack para la gestión integral de reservas de citas bajo ar
 - **Node.js** >= `20.0.0` (recomendado Node `20` o `22` LTS) y **npm** >= `10`.
 - **Base de datos (dos modos disponibles):**
   - **Modo Producción / Atlas:** Configurar `MONGODB_URI` en `backend/.env` apuntando a su clúster de MongoDB Atlas.
-  - **Modo Desarrollo Cero-Configuración:** Si `MONGODB_URI` se deja vacío en `backend/.env` (`NODE_ENV=development`), `backend/src/config/db.js` inicia automáticamente una instancia real de MongoDB con motor **WiredTiger** persistente en `backend/.local-mongo-data/` y ejecuta el sembrado idempotente inicial si la base está vacía.
+  - **Modo desarrollo local:** Con `NODE_ENV=development` y `MONGODB_URI` vacío, se inicia MongoDB con **WiredTiger** en `backend/.local-mongo-data/`. Los datos demo requieren `DEMO_MODE=true`.
 
 ### 1. Instalar dependencias
 
@@ -86,13 +86,19 @@ Cree `backend/.env` a partir de `backend/.env.example`:
 cp backend/.env.example backend/.env
 ```
 
-Defina un `JWT_SECRET` seguro (mínimo 32 caracteres). Si usa MongoDB Atlas, complete `MONGODB_URI`; de lo contrario déjelo vacío para usar el almacenamiento local persistente.
+En producción, defina `MONGODB_URI` y un `JWT_SECRET` aleatorio de al menos 32 caracteres. Cada rol necesita una política persistida para conceder permisos. En desarrollo local, un secreto vacío genera una clave temporal que cambia al reiniciar.
 
-### 3. Sembrar datos de demostración (opcional / reinicio limpio)
+### 3. Habilitar la demostración local (opcional)
 
-```bash
-npm run seed
+Configure estos valores en `backend/.env` para habilitar el acceso rápido y cargar las dos organizaciones cuando la base local esté vacía:
+
+```dotenv
+NODE_ENV=development
+MONGODB_URI=
+DEMO_MODE=true
 ```
+
+`npm run seed` permite ejecutar la misma carga de forma explícita antes de arrancar el servidor.
 
 ### 4. Ejecutar en modo desarrollo (Backend + Frontend)
 
@@ -128,7 +134,7 @@ La contraseña para todas las cuentas de prueba es **`Demo2026!`**.
 | :--- | :--- |
 | `npm run install:all` | Instala dependencias en raíz, `backend` y `frontend` |
 | `npm run dev` | Inicia API Express (`:5000`) y Vite (`:5173`) en paralelo |
-| `npm run seed` | Ejecuta el sembrado completo de datos de prueba |
+| `npm run seed` | Siembra la demo con `DEMO_MODE=true` en desarrollo local |
 | `npm test` | Ejecuta las pruebas de integración del backend (`node:test`) |
 | `npm run build` | Compila el bundle de producción del frontend en `frontend/dist` |
 | `npm start` | Inicia únicamente el servidor backend |

@@ -216,7 +216,8 @@ export default function UsersRolesPage() {
             >
               {rolesData.catalog.map((perm) => {
                 const checked = currentPermissions.has(perm);
-                const locked = selectedRole === 'admin' && (perm === 'roles:manage' || perm === 'users:manage');
+                const locked = !activePolicy?.assignable?.includes(perm) ||
+                  (selectedRole === 'admin' && (perm === 'roles:manage' || perm === 'users:manage'));
                 return (
                   <label
                     key={perm}

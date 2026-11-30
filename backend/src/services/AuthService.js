@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { DEMO_ORGANIZATIONS, DEMO_PASSWORD } from '../config/demo.js';
 import { env } from '../config/env.js';
 import { toOrganizationDto, toUserDto } from '../dtos/mappers.js';
 import { AppError } from '../utils/AppError.js';
@@ -18,27 +19,12 @@ export class AuthService {
     this.notificationRepo = notificationRepo;
   }
 
-  async listDemoTenants() {
-    const orgs = await this.organizationRepo.findAllActive();
-    const result = await Promise.all(
-      orgs.map(async (org) => {
-        const users = await this.userRepo.findMany(
-          org.uuid,
-          { active: true },
-          { select: '-_id uuid name email role', sort: { role: 1, name: 1 } },
-        );
-        return {
-          ...toOrganizationDto(org),
-          demoAccounts: users.map((u) => ({
-            uuid: u.uuid,
-            name: u.name,
-            email: u.email,
-            role: u.role,
-          })),
-        };
-      }),
-    );
-    return result;
+  listDemoTenants() {
+    if (!env.demoEnabled) return [];
+    return DEMO_ORGANIZATIONS.map(({ accounts, ...organization }) => ({
+      ...organization,
+      demoAccounts: Object.entries(accounts).map(([role, email]) => ({ role, email })),
+    }));
   }
 
   async login({ organizationSlug, email, password }) {
@@ -48,6 +34,13 @@ export class AuthService {
 
     if (!cleanEmail || !rawPassword) {
       throw AppError.unprocessable('Ingresa tu correo electrónico y contraseña', { field: 'credentials' });
+    }
+
+    const isDemoCredential = rawPassword === DEMO_PASSWORD && DEMO_ORGANIZATIONS.some(
+      (demo) => demo.slug === slug && Object.values(demo.accounts).includes(cleanEmail),
+    );
+    if (isDemoCredential && !env.demoEnabled && env.nodeEnv !== 'test') {
+      throw AppError.unauthorized('Credenciales inválidas', 'INVALID_CREDENTIALS');
     }
 
     const org = await this.organizationRepo.findBySlug(slug);
@@ -73,18 +66,62 @@ export class AuthService {
         tv: Number(user.tokenVersion || 0),
       },
       env.jwtSecret,
-      { expiresIn: env.jwtExpiresIn },
+      { algorithm: 'HS256', expiresIn: env.jwtExpiresIn },
     );
+    const { exp, iat } = jwt.decode(token);
 
     const permissions = await this.authorizationPolicy.getPermissionsForRole(org.uuid, user.role);
     const unreadNotifications = await this.notificationRepo.countUnreadForUser(org.uuid, user.uuid);
 
     return {
       token,
+      sessionMaxAge: (exp - iat) * 1000,
       user: toUserDto(user),
       organization: toOrganizationDto(org),
       permissions,
       unreadNotifications,
+    };
+  }
+
+  async authenticate(token) {
+    if (!token) {
+      throw AppError.unauthorized('Sesión no autenticada', 'TOKEN_MISSING');
+    }
+
+    let payload;
+    try {
+      payload = jwt.verify(token, env.jwtSecret, { algorithms: ['HS256'] });
+    } catch {
+      throw AppError.unauthorized('Tu sesión es inválida o ha expirado', 'TOKEN_INVALID');
+    }
+    if (
+      typeof payload?.sub !== 'string' ||
+      !payload.sub ||
+      typeof payload.tenantId !== 'string' ||
+      !payload.tenantId ||
+      !Number.isInteger(payload.tv) ||
+      payload.tv < 0 ||
+      !Number.isInteger(payload.exp)
+    ) {
+      throw AppError.unauthorized('Token sin contexto de identidad válido', 'TOKEN_INVALID');
+    }
+
+    const [user, org] = await Promise.all([
+      this.userRepo.findActiveByUuidWithVersion(payload.tenantId, payload.sub),
+      this.organizationRepo.findByUuid(payload.tenantId),
+    ]);
+    if (!org?.active || !user || Number(user.tokenVersion ?? 0) !== payload.tv) {
+      throw AppError.unauthorized('La sesión ya fue cerrada o revocada', 'SESSION_REVOKED');
+    }
+
+    return {
+      userUuid: user.uuid,
+      tenantId: user.tenantId,
+      role: user.role,
+      professionalUuid: user.role === 'profesional' ? user.professionalUuid || null : null,
+      clientUuid: user.role === 'cliente' ? user.clientUuid || null : null,
+      name: user.name,
+      email: user.email,
     };
   }
 
@@ -96,7 +133,7 @@ export class AuthService {
       this.notificationRepo.countUnreadForUser(actor.tenantId, actor.userUuid),
     ]);
 
-    if (!user || !org) {
+    if (!user?.active || !org?.active) {
       throw AppError.unauthorized('Sesión inválida');
     }
 

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { toAppointmentDto } from '../dtos/mappers.js';
 import { APPOINTMENT_STATUSES } from '../models/Appointment.js';
 import { AppError } from '../utils/AppError.js';
@@ -23,6 +24,12 @@ const ALLOWED_TRANSITIONS = {
   cancelada: new Set([]),
   no_asistio: new Set([]),
 };
+
+function bookingFingerprint({ clientUuid, professionalUuid, serviceUuid, startAt, notes }) {
+  return createHash('sha256')
+    .update(JSON.stringify([clientUuid, professionalUuid, serviceUuid, startAt.toISOString(), notes || '']))
+    .digest('hex');
+}
 
 export class AppointmentService {
   constructor({
@@ -223,14 +230,6 @@ export class AppointmentService {
       throw AppError.forbidden('No tienes permiso para registrar citas');
     }
 
-    const cleanKey = cleanString(idempotencyKey);
-    if (cleanKey) {
-      const existingIdempotent = await this.appointmentRepo.findByIdempotencyKey(actor.tenantId, cleanKey);
-      if (existingIdempotent) {
-        return this.hydrateOne(actor.tenantId, existingIdempotent);
-      }
-    }
-
     let clientUuid;
     if (canCreateAll && payload.clientUuid) {
       clientUuid = assertUuid(payload.clientUuid, 'clientUuid');
@@ -247,6 +246,32 @@ export class AppointmentService {
     const serviceUuid = assertUuid(payload.serviceUuid, 'serviceUuid');
     const startDate = validateIsoDateString(payload.startAt, 'startAt');
     const notes = cleanString(payload.notes);
+
+    const cleanKey = cleanString(idempotencyKey);
+    const fingerprint = cleanKey
+      ? bookingFingerprint({ clientUuid, professionalUuid, serviceUuid, startAt: startDate, notes })
+      : undefined;
+
+    const findRetry = async () => {
+      if (!cleanKey) return null;
+      const existing = await this.appointmentRepo.findByIdempotencyKey(actor.tenantId, cleanKey);
+      if (!existing) return null;
+
+      const ownsRetry = existing.createdByUuid === actor.userUuid;
+      const canReadResult = canCreateAll || existing.clientUuid === actor.clientUuid;
+      const unchanged = existing.createdAt && existing.createdAt.getTime() === existing.updatedAt?.getTime();
+      // Las citas antiguas solo permiten comparar su contenido si sigue siendo el original.
+      const sameRequest = existing.idempotencyFingerprint
+        ? existing.idempotencyFingerprint === fingerprint
+        : unchanged && bookingFingerprint(existing) === fingerprint;
+      if (!ownsRetry || !canReadResult || !sameRequest) {
+        throw AppError.conflict('La clave de reintento no corresponde a esta reserva', 'IDEMPOTENCY_CONFLICT');
+      }
+      return existing;
+    };
+
+    const existing = await findRetry();
+    if (existing) return this.hydrateOne(actor.tenantId, existing);
 
     const [org, client, prof, service] = await Promise.all([
       this.organizationRepo.findByUuid(actor.tenantId),
@@ -271,11 +296,9 @@ export class AppointmentService {
     this.assertProfessionalAvailabilityWindow(prof, startDate, endDate, tz);
 
     const lockKey = `${actor.tenantId}:${professionalUuid}`;
-    const createdDoc = await this.mutex.runExclusive(lockKey, async () => {
-      if (cleanKey) {
-        const retryHit = await this.appointmentRepo.findByIdempotencyKey(actor.tenantId, cleanKey);
-        if (retryHit) return retryHit;
-      }
+    const { appointment, created } = await this.mutex.runExclusive(lockKey, async () => {
+      const retry = await findRetry();
+      if (retry) return { appointment: retry, created: false };
 
       const overlapping = await this.appointmentRepo.findOverlappingForProfessional(
         actor.tenantId,
@@ -291,7 +314,7 @@ export class AppointmentService {
         );
       }
 
-      return this.appointmentRepo.create(actor.tenantId, {
+      const appointment = await this.appointmentRepo.create(actor.tenantId, {
         clientUuid,
         professionalUuid,
         serviceUuid,
@@ -302,13 +325,20 @@ export class AppointmentService {
         currency: org.currency || 'PEN',
         status: 'programada',
         notes,
-        ...(cleanKey ? { idempotencyKey: cleanKey } : {}),
+        ...(cleanKey ? { idempotencyKey: cleanKey, idempotencyFingerprint: fingerprint } : {}),
         createdByUuid: actor.userUuid,
       });
+      return { appointment, created: true };
+    }).catch(async (error) => {
+      if (cleanKey && error.code === 11000) {
+        const retry = await findRetry();
+        if (retry) return { appointment: retry, created: false };
+      }
+      throw error;
     });
 
-    const dto = await this.hydrateOne(actor.tenantId, createdDoc);
-    await this.notificationService.notifyAppointmentEvent(actor.tenantId, dto, 'created', tz);
+    const dto = await this.hydrateOne(actor.tenantId, appointment);
+    if (created) await this.notificationService.notifyAppointmentEvent(actor.tenantId, dto, 'created', tz);
     return dto;
   }
 

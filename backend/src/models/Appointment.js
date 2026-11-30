@@ -76,6 +76,7 @@ const appointmentSchema = new mongoose.Schema(
       type: String,
       default: undefined,
     },
+    idempotencyFingerprint: String,
     createdByUuid: {
       type: String,
       required: true,
