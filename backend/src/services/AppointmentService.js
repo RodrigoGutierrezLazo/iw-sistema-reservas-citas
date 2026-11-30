@@ -1,15 +1,9 @@
 import { createHash } from 'node:crypto';
 import { toAppointmentDto } from '../dtos/mappers.js';
-import { APPOINTMENT_STATUSES } from '../models/Appointment.js';
+import { APPOINTMENT_STATUSES, PENDING_APPOINTMENT_STATUSES } from '../models/Appointment.js';
 import { AppError } from '../utils/AppError.js';
-import {
-  dayjs,
-  getIsoWeekday,
-  intervalsOverlap,
-  parseTenantDateTime,
-  toTenantTime,
-} from '../utils/date.js';
-import { KeyedMutex } from '../utils/mutex.js';
+import { fitsWorkingHours, overlapsAnyInterval, professionalScheduleKey } from '../utils/appointmentSchedule.js';
+import { dayjs } from '../utils/date.js';
 import {
   assertUuid,
   cleanString,
@@ -40,6 +34,7 @@ export class AppointmentService {
     appointmentRepo,
     authorizationPolicy,
     notificationService,
+    scheduleMutex,
   }) {
     this.organizationRepo = organizationRepo;
     this.clientRepo = clientRepo;
@@ -48,7 +43,7 @@ export class AppointmentService {
     this.appointmentRepo = appointmentRepo;
     this.authorizationPolicy = authorizationPolicy;
     this.notificationService = notificationService;
-    this.mutex = new KeyedMutex();
+    this.scheduleMutex = scheduleMutex;
   }
 
   async hydrateMany(tenantId, appointments) {
@@ -77,44 +72,50 @@ export class AppointmentService {
     return dto;
   }
 
-  assertProfessionalAvailabilityWindow(prof, startDate, endDate, tz) {
-    const startLocal = toTenantTime(startDate, tz);
-    const endLocal = toTenantTime(endDate, tz);
-    const nowLocal = toTenantTime(new Date(), tz);
-
-    if (!startLocal.isAfter(nowLocal)) {
+  async assertBookableInterval(tenantId, professional, startDate, endDate, timezone, excludeUuid) {
+    if (startDate.getTime() <= Date.now()) {
       throw AppError.unprocessable('No es posible programar ni mover citas a una fecha u hora pasada', {
         field: 'startAt',
       });
     }
-
-    if (startLocal.format('YYYY-MM-DD') !== endLocal.format('YYYY-MM-DD')) {
-      throw AppError.unprocessable('La cita debe iniciar y finalizar dentro de la misma jornada diaria');
+    if (!fitsWorkingHours(professional.schedules, startDate, endDate, timezone)) {
+      throw AppError.conflict('La duración completa de la cita debe caber en la jornada del profesional', 'OUTSIDE_SCHEDULE');
     }
-
-    const isoDay = getIsoWeekday(startLocal);
-    const schedule = (prof.schedules || []).find((s) => s.dayOfWeek === isoDay);
-    if (!schedule || !schedule.enabled) {
-      throw AppError.conflict('El profesional no atiende en el día seleccionado', 'OUTSIDE_SCHEDULE');
-    }
-
-    const dayStr = startLocal.format('YYYY-MM-DD');
-    const shiftStart = parseTenantDateTime(dayStr, schedule.startTime, tz);
-    const shiftEnd = parseTenantDateTime(dayStr, schedule.endTime, tz);
-
-    if (startLocal.isBefore(shiftStart) || endLocal.isAfter(shiftEnd)) {
-      throw AppError.conflict(
-        `El horario elegido queda fuera de la jornada del profesional (${schedule.startTime} - ${schedule.endTime})`,
-        'OUTSIDE_SCHEDULE',
-      );
-    }
-
-    const overlapsAbsence = (prof.absences || []).some((abs) =>
-      intervalsOverlap(startDate, endDate, abs.startAt, abs.endAt),
-    );
-    if (overlapsAbsence) {
+    if (overlapsAnyInterval(startDate, endDate, professional.absences || [])) {
       throw AppError.conflict('El profesional tiene un bloqueo de ausencia en ese horario', 'PROFESSIONAL_ABSENCE');
     }
+    const overlapping = await this.appointmentRepo.findOverlappingForProfessional(
+      tenantId, professional.uuid, startDate, endDate, { excludeUuid },
+    );
+    if (overlapping.length) {
+      throw AppError.conflict('El horario se solapa con otra cita del profesional', 'APPOINTMENT_OVERLAP');
+    }
+  }
+
+  async requireAppointment(tenantId, uuid) {
+    const appointment = await this.appointmentRepo.findByUuid(tenantId, uuid);
+    if (!appointment) throw AppError.notFound('Cita no encontrada en esta organización');
+    return appointment;
+  }
+
+  async withLockedAppointment(tenantId, uuid, update, requestedProfessionalUuid = null) {
+    const previous = await this.requireAppointment(tenantId, uuid);
+    const keys = [professionalScheduleKey(tenantId, previous.professionalUuid)];
+    if (requestedProfessionalUuid && requestedProfessionalUuid !== previous.professionalUuid) {
+      keys.push(professionalScheduleKey(tenantId, requestedProfessionalUuid));
+    }
+    // Un orden común evita que dos cambios de profesional se bloqueen mutuamente.
+    const [firstKey, secondKey] = keys.sort();
+    const updateCurrent = async () => {
+      const appointment = await this.requireAppointment(tenantId, uuid);
+      if (appointment.professionalUuid !== previous.professionalUuid) {
+        throw AppError.conflict('La cita cambió de profesional. Actualiza su detalle y vuelve a intentar.', 'APPOINTMENT_CHANGED');
+      }
+      return update(appointment);
+    };
+    return this.scheduleMutex.runExclusive(firstKey, () =>
+      secondKey ? this.scheduleMutex.runExclusive(secondKey, updateCurrent) : updateCurrent(),
+    );
   }
 
   async list(actor, query = {}) {
@@ -273,46 +274,25 @@ export class AppointmentService {
     const existing = await findRetry();
     if (existing) return this.hydrateOne(actor.tenantId, existing);
 
-    const [org, client, prof, service] = await Promise.all([
-      this.organizationRepo.findByUuid(actor.tenantId),
-      this.clientRepo.findByUuid(actor.tenantId, clientUuid),
-      this.professionalRepo.findByUuid(actor.tenantId, professionalUuid),
-      this.serviceRepo.findByUuid(actor.tenantId, serviceUuid),
-    ]);
-
-    if (!org) throw AppError.notFound('Organización no encontrada');
-    if (!client || !client.active) {
-      throw AppError.notFound('Cliente no encontrado en esta organización');
-    }
-    if (!prof || !prof.active) {
-      throw AppError.notFound('Profesional activo no encontrado en esta organización');
-    }
-    if (!service || !service.active) {
-      throw AppError.notFound('Servicio activo no encontrado en esta organización');
-    }
-
-    const tz = org.timezone || 'America/Lima';
-    const endDate = dayjs(startDate).add(service.durationMinutes, 'minute').toDate();
-    this.assertProfessionalAvailabilityWindow(prof, startDate, endDate, tz);
-
-    const lockKey = `${actor.tenantId}:${professionalUuid}`;
-    const { appointment, created } = await this.mutex.runExclusive(lockKey, async () => {
+    const lockKey = professionalScheduleKey(actor.tenantId, professionalUuid);
+    const { appointment, created, timezone } = await this.scheduleMutex.runExclusive(lockKey, async () => {
       const retry = await findRetry();
       if (retry) return { appointment: retry, created: false };
 
-      const overlapping = await this.appointmentRepo.findOverlappingForProfessional(
-        actor.tenantId,
-        professionalUuid,
-        startDate,
-        endDate,
-      );
+      const [org, client, professional, service] = await Promise.all([
+        this.organizationRepo.findByUuid(actor.tenantId),
+        this.clientRepo.findByUuid(actor.tenantId, clientUuid),
+        this.professionalRepo.findByUuid(actor.tenantId, professionalUuid),
+        this.serviceRepo.findByUuid(actor.tenantId, serviceUuid),
+      ]);
+      if (!org) throw AppError.notFound('Organización no encontrada');
+      if (!client?.active) throw AppError.notFound('Cliente no encontrado en esta organización');
+      if (!professional?.active) throw AppError.notFound('Profesional activo no encontrado en esta organización');
+      if (!service?.active) throw AppError.notFound('Servicio activo no encontrado en esta organización');
 
-      if (overlapping.length > 0) {
-        throw AppError.conflict(
-          'El profesional ya cuenta con otra reserva que se solapa con el horario elegido',
-          'APPOINTMENT_OVERLAP',
-        );
-      }
+      const timezone = org.timezone || 'America/Lima';
+      const endDate = dayjs(startDate).add(service.durationMinutes, 'minute').toDate();
+      await this.assertBookableInterval(actor.tenantId, professional, startDate, endDate, timezone);
 
       const appointment = await this.appointmentRepo.create(actor.tenantId, {
         clientUuid,
@@ -328,7 +308,7 @@ export class AppointmentService {
         ...(cleanKey ? { idempotencyKey: cleanKey, idempotencyFingerprint: fingerprint } : {}),
         createdByUuid: actor.userUuid,
       });
-      return { appointment, created: true };
+      return { appointment, created: true, timezone };
     }).catch(async (error) => {
       if (cleanKey && error.code === 11000) {
         const retry = await findRetry();
@@ -338,60 +318,43 @@ export class AppointmentService {
     });
 
     const dto = await this.hydrateOne(actor.tenantId, appointment);
-    if (created) await this.notificationService.notifyAppointmentEvent(actor.tenantId, dto, 'created', tz);
+    if (created) await this.notificationService.notifyAppointmentEvent(actor.tenantId, dto, 'created', timezone);
     return dto;
   }
 
   async updateDetails(actor, uuid, payload) {
     await this.authorizationPolicy.authorize(actor, 'appointments:update');
     const cleanUuid = assertUuid(uuid, 'appointmentUuid');
-    const existing = await this.appointmentRepo.findByUuid(actor.tenantId, cleanUuid);
-    if (!existing) {
-      throw AppError.notFound('Cita no encontrada en esta organización');
-    }
-    if (!['programada', 'confirmada'].includes(existing.status)) {
-      throw AppError.conflict('Solo se pueden editar citas en estado programada o confirmada', 'INVALID_STATE');
-    }
+    const updatedDoc = await this.withLockedAppointment(actor.tenantId, cleanUuid, async (existing) => {
+      if (!PENDING_APPOINTMENT_STATUSES.includes(existing.status)) {
+        throw AppError.conflict('Solo se pueden editar citas en estado programada o confirmada', 'INVALID_STATE');
+      }
 
-    const nextClientUuid = payload.clientUuid ? assertUuid(payload.clientUuid, 'clientUuid') : existing.clientUuid;
-    const nextServiceUuid = payload.serviceUuid ? assertUuid(payload.serviceUuid, 'serviceUuid') : existing.serviceUuid;
-    const nextNotes = payload.notes !== undefined ? cleanString(payload.notes) : existing.notes;
+      const nextClientUuid = payload.clientUuid ? assertUuid(payload.clientUuid, 'clientUuid') : existing.clientUuid;
+      const nextServiceUuid = payload.serviceUuid ? assertUuid(payload.serviceUuid, 'serviceUuid') : existing.serviceUuid;
+      const [client, professional] = await Promise.all([
+        this.clientRepo.findByUuid(actor.tenantId, nextClientUuid),
+        this.professionalRepo.findByUuid(actor.tenantId, existing.professionalUuid),
+      ]);
+      if (!client?.active) throw AppError.notFound('Cliente no encontrado en esta organización');
+      if (!professional?.active) throw AppError.notFound('Profesional no encontrado en esta organización');
 
-    const [org, client, service, prof] = await Promise.all([
-      this.organizationRepo.findByUuid(actor.tenantId),
-      this.clientRepo.findByUuid(actor.tenantId, nextClientUuid),
-      this.serviceRepo.findByUuid(actor.tenantId, nextServiceUuid),
-      this.professionalRepo.findByUuid(actor.tenantId, existing.professionalUuid),
-    ]);
-
-    if (!client || !client.active) throw AppError.notFound('Cliente no encontrado en esta organización');
-    if (!service || !service.active) throw AppError.notFound('Servicio activo no encontrado en esta organización');
-    if (!prof || !prof.active) throw AppError.notFound('Profesional no encontrado en esta organización');
-
-    const lockKey = `${actor.tenantId}:${existing.professionalUuid}`;
-    const updatedDoc = await this.mutex.runExclusive(lockKey, async () => {
       const updates = {
         clientUuid: nextClientUuid,
         serviceUuid: nextServiceUuid,
-        notes: nextNotes,
+        notes: payload.notes !== undefined ? cleanString(payload.notes) : existing.notes,
       };
 
       if (nextServiceUuid !== existing.serviceUuid) {
+        const [org, service] = await Promise.all([
+          this.organizationRepo.findByUuid(actor.tenantId),
+          this.serviceRepo.findByUuid(actor.tenantId, nextServiceUuid),
+        ]);
+        if (!service?.active) throw AppError.notFound('Servicio activo no encontrado en esta organización');
         const nextEndAt = dayjs(existing.startAt).add(service.durationMinutes, 'minute').toDate();
-        this.assertProfessionalAvailabilityWindow(prof, existing.startAt, nextEndAt, org?.timezone || 'America/Lima');
-        const overlapping = await this.appointmentRepo.findOverlappingForProfessional(
-          actor.tenantId,
-          existing.professionalUuid,
-          existing.startAt,
-          nextEndAt,
-          { excludeUuid: cleanUuid },
+        await this.assertBookableInterval(
+          actor.tenantId, professional, existing.startAt, nextEndAt, org?.timezone || 'America/Lima', cleanUuid,
         );
-        if (overlapping.length > 0) {
-          throw AppError.conflict(
-            'La duración del nuevo servicio se solapa con otra cita del profesional',
-            'APPOINTMENT_OVERLAP',
-          );
-        }
         updates.endAt = nextEndAt;
         updates.agreedDurationMinutes = service.durationMinutes;
         updates.agreedPrice = service.price;
@@ -403,17 +366,11 @@ export class AppointmentService {
     return this.hydrateOne(actor.tenantId, updatedDoc);
   }
 
-  async reschedule(actor, uuid, payload) {
-    const cleanUuid = assertUuid(uuid, 'appointmentUuid');
+  async assertCanReschedule(actor, existing) {
     const canRescheduleAll = await this.authorizationPolicy.hasPermission(actor, 'appointments:reschedule');
     const canRescheduleOwn = await this.authorizationPolicy.hasPermission(actor, 'appointments:reschedule:own');
     if (!canRescheduleAll && !canRescheduleOwn) {
       throw AppError.forbidden('No tienes permiso para reprogramar citas');
-    }
-
-    const existing = await this.appointmentRepo.findByUuid(actor.tenantId, cleanUuid);
-    if (!existing) {
-      throw AppError.notFound('Cita no encontrada en esta organización');
     }
 
     if (!canRescheduleAll) {
@@ -425,71 +382,49 @@ export class AppointmentService {
       }
     }
 
-    if (!['programada', 'confirmada'].includes(existing.status)) {
+    if (!PENDING_APPOINTMENT_STATUSES.includes(existing.status)) {
       throw AppError.conflict('Solo pueden reprogramarse citas programadas o confirmadas', 'INVALID_STATE');
     }
+  }
 
-    const targetProfUuid = payload.professionalUuid
-      ? assertUuid(payload.professionalUuid, 'professionalUuid')
-      : existing.professionalUuid;
+  async getReschedulableAppointment(actor, uuid) {
+    const appointment = await this.requireAppointment(actor.tenantId, assertUuid(uuid, 'appointmentUuid'));
+    await this.assertCanReschedule(actor, appointment);
+    return appointment;
+  }
+
+  async reschedule(actor, uuid, payload) {
+    const cleanUuid = assertUuid(uuid, 'appointmentUuid');
+    const requestedProfessionalUuid = payload.professionalUuid ? assertUuid(payload.professionalUuid, 'professionalUuid') : null;
     const newStart = validateIsoDateString(payload.startAt, 'startAt');
-    const [org, prof] = await Promise.all([
-      this.organizationRepo.findByUuid(actor.tenantId),
-      this.professionalRepo.findByUuid(actor.tenantId, targetProfUuid),
-    ]);
+    const { appointment, timezone } = await this.withLockedAppointment(actor.tenantId, cleanUuid, async (existing) => {
+      await this.assertCanReschedule(actor, existing);
+      const targetProfessionalUuid = requestedProfessionalUuid || existing.professionalUuid;
+      const [org, professional] = await Promise.all([
+        this.organizationRepo.findByUuid(actor.tenantId),
+        this.professionalRepo.findByUuid(actor.tenantId, targetProfessionalUuid),
+      ]);
+      if (!org) throw AppError.notFound('Organización no encontrada');
+      if (!professional?.active) throw AppError.notFound('Profesional activo no encontrado en esta organización');
 
-    if (!org) throw AppError.notFound('Organización no encontrada');
-    if (!prof || !prof.active) {
-      throw AppError.notFound('Profesional activo no encontrado en esta organización');
-    }
-
-    const tz = org.timezone || 'America/Lima';
-    const newEnd = dayjs(newStart).add(existing.agreedDurationMinutes, 'minute').toDate();
-    this.assertProfessionalAvailabilityWindow(prof, newStart, newEnd, tz);
-
-    const lockKey = `${actor.tenantId}:${targetProfUuid}`;
-    const updatedDoc = await this.mutex.runExclusive(lockKey, async () => {
-      const overlapping = await this.appointmentRepo.findOverlappingForProfessional(
-        actor.tenantId,
-        targetProfUuid,
-        newStart,
-        newEnd,
-        { excludeUuid: cleanUuid },
-      );
-
-      if (overlapping.length > 0) {
-        throw AppError.conflict(
-          'El nuevo horario se solapa con otra cita existente para ese profesional',
-          'APPOINTMENT_OVERLAP',
-        );
-      }
-
-      return this.appointmentRepo.updateByUuid(actor.tenantId, cleanUuid, {
-        professionalUuid: targetProfUuid,
+      const timezone = org.timezone || 'America/Lima';
+      const newEnd = dayjs(newStart).add(existing.agreedDurationMinutes, 'minute').toDate();
+      await this.assertBookableInterval(actor.tenantId, professional, newStart, newEnd, timezone, cleanUuid);
+      const appointment = await this.appointmentRepo.updateByUuid(actor.tenantId, cleanUuid, {
+        professionalUuid: targetProfessionalUuid,
         startAt: newStart,
         endAt: newEnd,
         ...(payload.notes !== undefined ? { notes: cleanString(payload.notes) } : {}),
       });
-    });
+      return { appointment, timezone };
+    }, requestedProfessionalUuid);
 
-    const dto = await this.hydrateOne(actor.tenantId, updatedDoc);
-    await this.notificationService.notifyAppointmentEvent(actor.tenantId, dto, 'rescheduled', tz);
+    const dto = await this.hydrateOne(actor.tenantId, appointment);
+    await this.notificationService.notifyAppointmentEvent(actor.tenantId, dto, 'rescheduled', timezone);
     return dto;
   }
 
-  async transitionStatus(actor, uuid, { status, cancelReason = '' }) {
-    const cleanUuid = assertUuid(uuid, 'appointmentUuid');
-    const targetStatus = cleanString(status);
-    if (!APPOINTMENT_STATUSES.includes(targetStatus) || targetStatus === 'programada') {
-      throw AppError.unprocessable('Estado destino inválido para transición');
-    }
-
-    const existing = await this.appointmentRepo.findByUuid(actor.tenantId, cleanUuid);
-    if (!existing) {
-      throw AppError.notFound('Cita no encontrada en esta organización');
-    }
-
-    // Autorización granular por estado destino y rol
+  async authorizeStatusChange(actor, existing, targetStatus) {
     if (targetStatus === 'confirmada') {
       await this.authorizationPolicy.authorize(actor, 'appointments:confirm');
     } else if (targetStatus === 'completada') {
@@ -517,27 +452,45 @@ export class AppointmentService {
         }
       }
     }
+  }
 
-    // Idempotencia para confirmación/cancelación repetida (S-06)
-    if (existing.status === targetStatus && (targetStatus === 'confirmada' || targetStatus === 'cancelada')) {
-      return this.hydrateOne(actor.tenantId, existing);
+  async transitionStatus(actor, uuid, { status, cancelReason = '' }) {
+    const cleanUuid = assertUuid(uuid, 'appointmentUuid');
+    const targetStatus = cleanString(status);
+    if (!APPOINTMENT_STATUSES.includes(targetStatus) || targetStatus === 'programada') {
+      throw AppError.unprocessable('Estado destino inválido para transición');
     }
 
-    const allowedNext = ALLOWED_TRANSITIONS[existing.status];
-    if (!allowedNext || !allowedNext.has(targetStatus)) {
-      throw AppError.conflict(
-        `Transición de estado no permitida: ${existing.status} → ${targetStatus}`,
-        'INVALID_STATE_TRANSITION',
-      );
-    }
+    const { appointment, changed } = await this.withLockedAppointment(actor.tenantId, cleanUuid, async (existing) => {
+      await this.authorizeStatusChange(actor, existing, targetStatus);
+      if (existing.status === targetStatus && (targetStatus === 'confirmada' || targetStatus === 'cancelada')) {
+        return { appointment: existing, changed: false };
+      }
+      if (!ALLOWED_TRANSITIONS[existing.status]?.has(targetStatus)) {
+        throw AppError.conflict(
+          `Transición de estado no permitida: ${existing.status} → ${targetStatus}`,
+          'INVALID_STATE_TRANSITION',
+        );
+      }
 
-    const updated = await this.appointmentRepo.updateByUuid(actor.tenantId, cleanUuid, {
-      status: targetStatus,
-      ...(targetStatus === 'cancelada' ? { cancelReason: cleanString(cancelReason) || 'Cancelada desde plataforma' } : {}),
+      const now = Date.now();
+      if (targetStatus === 'completada' && now < existing.startAt.getTime()) {
+        throw AppError.conflict('Puedes completar la cita a partir de su hora de inicio', 'APPOINTMENT_NOT_STARTED');
+      }
+      if (targetStatus === 'no_asistio' && now < existing.endAt.getTime()) {
+        throw AppError.conflict('Puedes registrar la inasistencia a partir de la hora de fin', 'APPOINTMENT_NOT_ENDED');
+      }
+
+      const appointment = await this.appointmentRepo.updateByUuid(actor.tenantId, cleanUuid, {
+        status: targetStatus,
+        ...(targetStatus === 'cancelada' ? { cancelReason: cleanString(cancelReason) || 'Cancelada desde plataforma' } : {}),
+      });
+      return { appointment, changed: true };
     });
 
+    const dto = await this.hydrateOne(actor.tenantId, appointment);
+    if (!changed) return dto;
     const org = await this.organizationRepo.findByUuid(actor.tenantId);
-    const dto = await this.hydrateOne(actor.tenantId, updated);
     const eventMap = {
       confirmada: 'confirmed',
       cancelada: 'cancelled',
@@ -556,17 +509,15 @@ export class AppointmentService {
   async removeCancelled(actor, uuid) {
     await this.authorizationPolicy.authorize(actor, 'appointments:delete');
     const cleanUuid = assertUuid(uuid, 'appointmentUuid');
-    const existing = await this.appointmentRepo.findByUuid(actor.tenantId, cleanUuid);
-    if (!existing) {
-      throw AppError.notFound('Cita no encontrada en esta organización');
-    }
-    if (existing.status !== 'cancelada') {
-      throw AppError.conflict(
-        'Solo pueden eliminarse citas en estado cancelada registradas por error (HU-022)',
-        'ONLY_CANCELLED_DELETABLE',
-      );
-    }
-    await this.appointmentRepo.deleteByUuid(actor.tenantId, cleanUuid);
-    return { deleted: true, uuid: cleanUuid };
+    return this.withLockedAppointment(actor.tenantId, cleanUuid, async (existing) => {
+      if (existing.status !== 'cancelada') {
+        throw AppError.conflict(
+          'Solo pueden eliminarse citas en estado cancelada registradas por error (HU-022)',
+          'ONLY_CANCELLED_DELETABLE',
+        );
+      }
+      await this.appointmentRepo.deleteByUuid(actor.tenantId, cleanUuid);
+      return { deleted: true, uuid: cleanUuid };
+    });
   }
 }

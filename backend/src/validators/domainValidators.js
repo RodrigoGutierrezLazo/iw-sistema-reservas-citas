@@ -101,18 +101,14 @@ export function validateScheduleList(schedules) {
     throw AppError.unprocessable('Debes enviar la lista de jornadas semanales');
   }
   const timeRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
-  const seen = new Set();
-
-  return schedules.map((item) => {
+  const validated = schedules.map((item) => {
+    if (!item || typeof item !== 'object') {
+      throw AppError.unprocessable('Cada tramo de jornada debe indicar un día y sus horas');
+    }
     const dayOfWeek = Number(item.dayOfWeek);
     if (!Number.isInteger(dayOfWeek) || dayOfWeek < 1 || dayOfWeek > 7) {
       throw AppError.unprocessable('El día de la semana debe estar entre 1 (lunes) y 7 (domingo)');
     }
-    if (seen.has(dayOfWeek)) {
-      throw AppError.unprocessable(`Día duplicado en la jornada: ${dayOfWeek}`);
-    }
-    seen.add(dayOfWeek);
-
     const startTime = cleanString(item.startTime);
     const endTime = cleanString(item.endTime);
     if (!timeRegex.test(startTime) || !timeRegex.test(endTime)) {
@@ -128,6 +124,17 @@ export function validateScheduleList(schedules) {
       enabled: item.enabled !== false,
     };
   });
+
+  const enabled = validated.filter((schedule) => schedule.enabled)
+    .sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.startTime.localeCompare(b.startTime));
+  for (let index = 1; index < enabled.length; index += 1) {
+    const previous = enabled[index - 1];
+    const current = enabled[index];
+    if (previous.dayOfWeek === current.dayOfWeek && current.startTime < previous.endTime) {
+      throw AppError.unprocessable(`Los tramos del día ${current.dayOfWeek} se solapan`);
+    }
+  }
+  return validated;
 }
 
 export function validateIsoDateString(val, fieldName = 'date') {

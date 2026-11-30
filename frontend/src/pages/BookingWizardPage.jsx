@@ -57,7 +57,14 @@ export default function BookingWizardPage() {
   }, [isStaffBooking]);
 
   useEffect(() => {
-    if (step !== 2 || !selectedProfUuid || !selectedServiceUuid || !date) return;
+    if (step !== 2) return;
+    setSlots([]);
+    setSelectedSlot(null);
+    if (!selectedProfUuid || !selectedServiceUuid || !date) {
+      setLoadingSlots(false);
+      return;
+    }
+    let current = true;
     setLoadingSlots(true);
     api
       .get(
@@ -66,11 +73,15 @@ export default function BookingWizardPage() {
         )}&serviceUuid=${encodeURIComponent(selectedServiceUuid)}`,
       )
       .then((res) => {
-        setSlots(res.data.slots || []);
-        setSelectedSlot(null);
+        if (current) setSlots(res.data.slots || []);
       })
-      .catch((err) => notifyError(err.message))
-      .finally(() => setLoadingSlots(false));
+      .catch((err) => {
+        if (current) notifyError(err.message);
+      })
+      .finally(() => {
+        if (current) setLoadingSlots(false);
+      });
+    return () => { current = false; };
   }, [step, selectedProfUuid, selectedServiceUuid, date]);
 
   const goToStep = (nextStep) => {
@@ -301,7 +312,7 @@ export default function BookingWizardPage() {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!selectedSlot}
+              disabled={loadingSlots || !selectedSlot}
               onClick={() => goToStep(3)}
             >
               Revisar y confirmar

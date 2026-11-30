@@ -9,6 +9,8 @@ export const APPOINTMENT_STATUSES = [
   'no_asistio',
 ];
 
+export const PENDING_APPOINTMENT_STATUSES = ['programada', 'confirmada'];
+
 const appointmentSchema = new mongoose.Schema(
   {
     uuid: {

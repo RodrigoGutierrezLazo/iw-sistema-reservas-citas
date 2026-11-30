@@ -1,5 +1,13 @@
-import { Appointment } from '../models/Appointment.js';
+import { Appointment, PENDING_APPOINTMENT_STATUSES } from '../models/Appointment.js';
 import { BaseTenantRepository } from './BaseTenantRepository.js';
+
+function pendingForProfessional(professionalUuid, after) {
+  return {
+    professionalUuid,
+    status: { $in: PENDING_APPOINTMENT_STATUSES },
+    endAt: { $gt: after },
+  };
+}
 
 export class AppointmentRepository extends BaseTenantRepository {
   constructor() {
@@ -30,17 +38,10 @@ export class AppointmentRepository extends BaseTenantRepository {
     return this.findMany(tenantId, filter, { sort: { startAt: 1 } });
   }
 
-  async findActiveForProfessionalRange(tenantId, professionalUuid, rangeStart, rangeEnd) {
-    return this.findMany(
-      tenantId,
-      {
-        professionalUuid,
-        status: { $ne: 'cancelada' },
-        startAt: { $lt: new Date(rangeEnd) },
-        endAt: { $gt: new Date(rangeStart) },
-      },
-      { sort: { startAt: 1 } },
-    );
+  async findPendingForProfessional(tenantId, professionalUuid, after, before) {
+    const filter = pendingForProfessional(professionalUuid, after);
+    if (before) filter.startAt = { $lt: before };
+    return this.findMany(tenantId, filter, { sort: { startAt: 1 } });
   }
 
   async countByClient(tenantId, clientUuid) {
@@ -53,10 +54,6 @@ export class AppointmentRepository extends BaseTenantRepository {
   }
 
   async countFuturePendingByProfessional(tenantId, professionalUuid, nowDate) {
-    return this.count(tenantId, {
-      professionalUuid,
-      status: { $in: ['programada', 'confirmada'] },
-      endAt: { $gt: new Date(nowDate) },
-    });
+    return this.count(tenantId, pendingForProfessional(professionalUuid, nowDate));
   }
 }

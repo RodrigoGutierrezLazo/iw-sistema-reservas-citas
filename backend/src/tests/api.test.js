@@ -64,6 +64,34 @@ describe('Sistema Web de Reservas de Citas - API Integration Suite', () => {
     };
   }
 
+  async function schedulingFixture() {
+    const admin = await loginAs('clinica-aurora', 'admin@aurora.pe');
+    const [clients, services] = await Promise.all([
+      request(app).get('/api/v1/clients?search=Lucía').set('Cookie', admin.cookie).expect(200),
+      request(app).get('/api/v1/services').set('Cookie', admin.cookie).expect(200),
+    ]);
+    const clientUuid = clients.body.data[0].uuid;
+    const serviceUuid = services.body.data.find((service) => service.durationMinutes === 30).uuid;
+    const date = dayjs().tz('America/Lima').add(49, 'day').day(1).format('YYYY-MM-DD');
+    const interval = (startTime, endTime) => ({ dayOfWeek: 1, startTime, endTime, enabled: true });
+    const at = (time) => parseTenantDateTime(date, time, 'America/Lima').toISOString();
+    const addProfessional = async () => {
+      const response = await request(app).post('/api/v1/professionals').set('Cookie', admin.cookie).send({
+        name: 'Profesional de prueba', email: `${crypto.randomUUID()}@prueba.pe`, schedules: [interval('09:00', '18:00')],
+      }).expect(201);
+      return response.body.data.uuid;
+    };
+    const book = (professionalUuid, time, service = serviceUuid) => request(app).post('/api/v1/appointments')
+      .set('Cookie', admin.cookie).send({ clientUuid, professionalUuid, serviceUuid: service, startAt: at(time) });
+    const available = (professionalUuid, options = {}) => request(app).get('/api/v1/availability')
+      .set('Cookie', admin.cookie).query({ professionalUuid, date, serviceUuid, ...options });
+    const setSchedule = (professionalUuid, schedules) => request(app).put(`/api/v1/professionals/${professionalUuid}/schedules`)
+      .set('Cookie', admin.cookie).send({ schedules });
+    const addAbsence = (professionalUuid, start, end) => request(app).post(`/api/v1/professionals/${professionalUuid}/absences`)
+      .set('Cookie', admin.cookie).send({ startAt: at(start), endAt: at(end), reason: 'Ausencia de prueba' });
+    return { admin, clientUuid, serviceUuid, date, interval, at, addProfessional, book, available, setSchedule, addAbsence };
+  }
+
   it('verifica salud, cabeceras de seguridad y bloqueo CSRF Fetch Metadata', async () => {
     const health = await request(app).get('/api/v1/health');
     assert.equal(health.status, 200);
@@ -248,6 +276,8 @@ describe('Sistema Web de Reservas de Citas - API Integration Suite', () => {
       .send({ status: 'cancelada', cancelReason: 'Prueba liberación de horario' });
     assert.equal(cancelRes.status, 200);
     assert.equal(cancelRes.body.data.status, 'cancelada');
+    await request(app).patch(`/api/v1/appointments/${contiguous1.body.data.uuid}`)
+      .set('Cookie', admin.cookie).send({ notes: 'No aplica a una cita cancelada' }).expect(409);
 
     // Reutilizar el horario liberado (09:30) debe permitirse
     const rebookFreed = await request(app)
@@ -303,17 +333,31 @@ describe('Sistema Web de Reservas de Citas - API Integration Suite', () => {
     assert.equal(cliNotifs.status, 200);
     assert.ok(cliNotifs.body.data.items.some((n) => n.appointmentUuid === apptUuid));
 
-    // Profesional ve solo sus citas y puede completarla; luego queda terminal (409 si intenta cancelar)
+    // Profesional ve solo sus citas y solo puede completarlas desde su inicio.
     const profAppts = await request(app).get('/api/v1/appointments').set('Cookie', prof.cookie);
     assert.equal(profAppts.status, 200);
     assert.ok(profAppts.body.data.every((a) => a.professionalUuid === dra.uuid));
 
+    const earlyCompletion = await request(app)
+      .patch(`/api/v1/appointments/${apptUuid}/status`)
+      .set('Cookie', prof.cookie)
+      .send({ status: 'completada' });
+    assert.equal(earlyCompletion.status, 409);
+    assert.equal(earlyCompletion.body.code, 'APPOINTMENT_NOT_STARTED');
+
+    const started = dayjs().subtract(1, 'minute');
+    await Appointment.updateOne({ tenantId: admin.organization.uuid, uuid: apptUuid }, {
+      startAt: started.toDate(),
+      endAt: started.add(bookRes.body.data.agreedDurationMinutes, 'minute').toDate(),
+    });
     const completeRes = await request(app)
       .patch(`/api/v1/appointments/${apptUuid}/status`)
       .set('Cookie', prof.cookie)
       .send({ status: 'completada' });
     assert.equal(completeRes.status, 200);
     assert.equal(completeRes.body.data.status, 'completada');
+    await request(app).patch(`/api/v1/appointments/${apptUuid}`)
+      .set('Cookie', admin.cookie).send({ notes: 'No aplica a una cita completada' }).expect(409);
 
     const cancelAfterComplete = await request(app)
       .patch(`/api/v1/appointments/${apptUuid}/status`)
@@ -672,5 +716,151 @@ describe('Sistema Web de Reservas de Citas - API Integration Suite', () => {
     } finally {
       await RolePolicy.create(stored);
     }
+  });
+
+  it('ofrece jornadas partidas y conserva la jornada si el cambio deja fuera una cita', async () => {
+    const { addProfessional, available, book, interval, setSchedule, admin } = await schedulingFixture();
+    const professionalUuid = await addProfessional();
+    const morning = interval('09:00', '12:00');
+    const afternoon = interval('14:00', '18:00');
+    await setSchedule(professionalUuid, [morning, afternoon]).expect(200);
+
+    const initial = await available(professionalUuid).expect(200);
+    const starts = initial.body.data.slots.map((slot) => slot.startTime);
+    assert.ok(starts.includes('11:30') && starts.includes('14:00'));
+    assert.equal(starts.some((start) => start > '11:30' && start < '14:00'), false);
+    assert.equal((await book(professionalUuid, '11:45').expect(409)).body.code, 'OUTSIDE_SCHEDULE');
+    await book(professionalUuid, '11:30').expect(201);
+
+    await setSchedule(professionalUuid, [interval('13:00', '09:00'), afternoon]).expect(422);
+    await setSchedule(professionalUuid, [morning, interval('11:45', '14:00')]).expect(422);
+    const conflict = await setSchedule(professionalUuid, [interval('09:00', '11:45'), afternoon]).expect(409);
+    assert.equal(conflict.body.code, 'SCHEDULE_CONFLICTS_WITH_APPOINTMENT');
+    const saved = await request(app).get(`/api/v1/professionals/${professionalUuid}`).set('Cookie', admin.cookie).expect(200);
+    assert.deepEqual(saved.body.data.schedules, [morning, afternoon]);
+    await setSchedule(professionalUuid, [interval('09:00', '11:45'), interval('11:45', '12:00'), afternoon]).expect(200);
+  });
+
+  it('rechaza ausencias que se cruzan y devuelve los turnos al retirar un bloqueo', async () => {
+    const { addProfessional, available, book, addAbsence, admin } = await schedulingFixture();
+    const professionalUuid = await addProfessional();
+    const appointment = await book(professionalUuid, '10:00').expect(201);
+    const overlap = await addAbsence(professionalUuid, '10:15', '11:00').expect(409);
+    assert.equal(overlap.body.code, 'ABSENCE_CONFLICTS_WITH_APPOINTMENT');
+    const afterConflict = await request(app).get(`/api/v1/appointments/${appointment.body.data.uuid}`)
+      .set('Cookie', admin.cookie).expect(200);
+    assert.equal(afterConflict.body.data.status, 'programada');
+
+    const blocked = await addAbsence(professionalUuid, '10:30', '11:00').expect(201);
+    assert.equal(blocked.body.data.absences.length, 1);
+    const absenceUuid = blocked.body.data.absences[0].uuid;
+    const beforeRemoval = await available(professionalUuid).expect(200);
+    assert.equal(beforeRemoval.body.data.slots.some((slot) => slot.startTime === '10:30'), false);
+    assert.ok(beforeRemoval.body.data.slots.some((slot) => slot.startTime === '11:00'));
+    assert.equal((await book(professionalUuid, '10:30').expect(409)).body.code, 'PROFESSIONAL_ABSENCE');
+
+    await request(app).delete(`/api/v1/professionals/${professionalUuid}/absences/${absenceUuid}`)
+      .set('Cookie', admin.cookie).expect(200);
+    assert.ok((await available(professionalUuid).expect(200)).body.data.slots.some((slot) => slot.startTime === '10:30'));
+    await book(professionalUuid, '10:30').expect(201);
+    const freeProfessional = await addProfessional();
+    await addAbsence(freeProfessional, '09:00', '18:00').expect(201);
+    assert.deepEqual((await available(freeProfessional).expect(200)).body.data.slots, []);
+  });
+
+  it('reprograma con el precio y duración acordados y conserva la reserva si el destino está ocupado', async () => {
+    const { addProfessional, available, at, book, date, interval, setSchedule, admin } = await schedulingFixture();
+    const [source, destination] = await Promise.all([addProfessional(), addProfessional()]);
+    const service = await request(app).post('/api/v1/services').set('Cookie', admin.cookie)
+      .send({ name: 'Servicio para reprogramación', durationMinutes: 30, price: 75 }).expect(201);
+    const serviceUuid = service.body.data.uuid;
+    const original = (await book(source, '09:00', serviceUuid).expect(201)).body.data;
+    await setSchedule(destination, [interval('09:00', '12:00')]).expect(200);
+    await book(destination, '10:00').expect(201);
+    await request(app).patch(`/api/v1/services/${serviceUuid}`).set('Cookie', admin.cookie)
+      .send({ durationMinutes: 60, price: 120 }).expect(200);
+    const normalSlots = await available(destination, { serviceUuid }).expect(200);
+    assert.equal(normalSlots.body.data.slots.some((slot) => slot.startTime === '11:30'), false);
+    await request(app).patch(`/api/v1/services/${serviceUuid}/status`).set('Cookie', admin.cookie)
+      .send({ active: false }).expect(200);
+    await available(destination, { serviceUuid }).expect(404);
+    await book(destination, '09:00', serviceUuid).expect(404);
+
+    const sameSlot = await available(source, { excludeAppointmentUuid: original.uuid }).expect(200);
+    assert.ok(sameSlot.body.data.slots.some((slot) => slot.startTime === '09:00'));
+    const movingSlots = await available(destination, { excludeAppointmentUuid: original.uuid }).expect(200);
+    assert.equal(movingSlots.body.data.durationMinutes, 30);
+    assert.ok(movingSlots.body.data.slots.some((slot) => slot.startTime === '11:30'));
+    assert.equal(movingSlots.body.data.slots.some((slot) => slot.startTime === '10:00'), false);
+
+    const otherTenant = await loginAs('barberia-nordica', 'admin@nordica.pe');
+    await request(app).get('/api/v1/availability').set('Cookie', otherTenant.cookie)
+      .query({ date, professionalUuid: destination, excludeAppointmentUuid: original.uuid }).expect(404);
+    const customer = await loginAs('clinica-aurora', 'lucia.paredes@correo.pe');
+    await request(app).get('/api/v1/availability').set('Cookie', customer.cookie)
+      .query({ date, professionalUuid: source, excludeAppointmentUuid: original.uuid }).expect(200);
+    const allAppointments = await request(app).get('/api/v1/appointments?limit=100').set('Cookie', admin.cookie).expect(200);
+    const unrelated = allAppointments.body.data.find((appointment) => appointment.clientUuid !== customer.user.clientUuid);
+    assert.ok(unrelated);
+    await request(app).get('/api/v1/availability').set('Cookie', customer.cookie)
+      .query({ date, professionalUuid: destination, excludeAppointmentUuid: unrelated.uuid }).expect(403);
+
+    const appointmentPath = `/api/v1/appointments/${original.uuid}`;
+    const move = (time) => request(app).patch(`${appointmentPath}/reschedule`).set('Cookie', admin.cookie)
+      .send({ professionalUuid: destination, startAt: at(time) });
+    assert.equal((await move('10:00').expect(409)).body.code, 'APPOINTMENT_OVERLAP');
+    const unchanged = await request(app).get(appointmentPath).set('Cookie', admin.cookie).expect(200);
+    assert.deepEqual(unchanged.body.data, original);
+    const updated = (await move('11:30').expect(200)).body.data;
+    assert.equal(updated.uuid, original.uuid);
+    assert.equal(updated.professionalUuid, destination);
+    assert.equal(updated.agreedDurationMinutes, 30);
+    assert.equal(updated.agreedPrice, 75);
+    assert.equal(updated.endAt, at('12:00'));
+    await book(source, '09:00').expect(201);
+  });
+
+  it('solo registra inasistencia desde el fin y protege las citas terminales', async () => {
+    const { admin, clientUuid, serviceUuid } = await schedulingFixture();
+    const professional = await loginAs('clinica-aurora', 'dra.mendoza@aurora.pe');
+    const started = dayjs().subtract(1, 'minute');
+    const appointment = await Appointment.create({
+      tenantId: admin.organization.uuid, clientUuid, serviceUuid, professionalUuid: professional.user.professionalUuid,
+      startAt: started.toDate(), endAt: started.add(30, 'minute').toDate(), agreedDurationMinutes: 30,
+      agreedPrice: 75, currency: 'PEN', status: 'programada', createdByUuid: admin.user.uuid,
+    });
+    const appointmentPath = `/api/v1/appointments/${appointment.uuid}`;
+    const confirm = () => request(app).patch(`${appointmentPath}/status`).set('Cookie', admin.cookie)
+      .send({ status: 'confirmada' });
+    assert.equal((await confirm().expect(200)).body.data.status, 'confirmada');
+    await confirm().expect(200);
+    const notifications = await request(app).get('/api/v1/notifications').set('Cookie', professional.cookie).expect(200);
+    assert.equal(notifications.body.data.items.filter((item) => item.appointmentUuid === appointment.uuid).length, 1);
+    const reportAbsence = () => request(app).patch(`${appointmentPath}/status`).set('Cookie', professional.cookie)
+      .send({ status: 'no_asistio' });
+    const early = await reportAbsence().expect(409);
+    assert.equal(early.body.code, 'APPOINTMENT_NOT_ENDED');
+
+    await Appointment.updateOne({ tenantId: admin.organization.uuid, uuid: appointment.uuid }, {
+      startAt: started.subtract(30, 'minute').toDate(), endAt: started.toDate(),
+    });
+    assert.equal((await reportAbsence().expect(200)).body.data.status, 'no_asistio');
+    await request(app).patch(appointmentPath).set('Cookie', admin.cookie).send({ notes: 'Cambio indebido' }).expect(409);
+    await request(app).patch(`${appointmentPath}/reschedule`).set('Cookie', admin.cookie)
+      .send({ startAt: dayjs().add(1, 'day').toISOString() }).expect(409);
+    await request(app).patch(`${appointmentPath}/status`).set('Cookie', admin.cookie).send({ status: 'cancelada' }).expect(409);
+  });
+
+  it('serializa una reserva y un bloqueo concurrentes que compiten por el mismo turno', async () => {
+    const { addProfessional, book, addAbsence, admin } = await schedulingFixture();
+    const professionalUuid = await addProfessional();
+    const [appointment, absence] = await Promise.all([
+      book(professionalUuid, '10:00'),
+      addAbsence(professionalUuid, '10:00', '11:00'),
+    ]);
+    assert.deepEqual([appointment.status, absence.status].sort(), [201, 409]);
+    const saved = await request(app).get(`/api/v1/professionals/${professionalUuid}`).set('Cookie', admin.cookie).expect(200);
+    assert.equal(saved.body.data.absences.length, absence.status === 201 ? 1 : 0);
+    assert.equal(await Appointment.countDocuments({ tenantId: admin.organization.uuid, professionalUuid }), appointment.status === 201 ? 1 : 0);
   });
 });

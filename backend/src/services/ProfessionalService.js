@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { toProfessionalCatalogDto, toProfessionalDto } from '../dtos/mappers.js';
 import { AppError } from '../utils/AppError.js';
+import { fitsWorkingHours, professionalScheduleKey } from '../utils/appointmentSchedule.js';
+import { toTenantTime } from '../utils/date.js';
 import {
   assertNonEmptyName,
   assertUuid,
@@ -11,10 +13,12 @@ import {
 } from '../validators/domainValidators.js';
 
 export class ProfessionalService {
-  constructor({ professionalRepo, appointmentRepo, authorizationPolicy }) {
+  constructor({ organizationRepo, professionalRepo, appointmentRepo, authorizationPolicy, scheduleMutex }) {
+    this.organizationRepo = organizationRepo;
     this.professionalRepo = professionalRepo;
     this.appointmentRepo = appointmentRepo;
     this.authorizationPolicy = authorizationPolicy;
+    this.scheduleMutex = scheduleMutex;
   }
 
   async list(actor, { includeInactive = false } = {}) {
@@ -76,27 +80,41 @@ export class ProfessionalService {
     return toProfessionalDto(updated);
   }
 
+  async withScheduleLock(tenantId, uuid, update) {
+    const cleanUuid = assertUuid(uuid, 'professionalUuid');
+    return this.scheduleMutex.runExclusive(professionalScheduleKey(tenantId, cleanUuid), async () => {
+      if (!(await this.professionalRepo.findByUuid(tenantId, cleanUuid))) {
+        throw AppError.notFound('Profesional no encontrado en esta organización');
+      }
+      return toProfessionalDto(await update(cleanUuid));
+    });
+  }
+
   async updateSchedules(actor, uuid, schedules) {
     await this.authorizationPolicy.authorize(actor, 'schedules:manage');
-    const cleanUuid = assertUuid(uuid, 'professionalUuid');
-    const existing = await this.professionalRepo.findByUuid(actor.tenantId, cleanUuid);
-    if (!existing) {
-      throw AppError.notFound('Profesional no encontrado en esta organización');
-    }
-
     const validated = validateScheduleList(schedules);
-    const updated = await this.professionalRepo.replaceSchedules(actor.tenantId, cleanUuid, validated);
-    return toProfessionalDto(updated);
+    return this.withScheduleLock(actor.tenantId, uuid, async (cleanUuid) => {
+      const [organization, pending] = await Promise.all([
+        this.organizationRepo.findByUuid(actor.tenantId),
+        this.appointmentRepo.findPendingForProfessional(actor.tenantId, cleanUuid, new Date()),
+      ]);
+      const timezone = organization?.timezone || 'America/Lima';
+      const conflict = pending.find((appointment) =>
+        !fitsWorkingHours(validated, appointment.startAt, appointment.endAt, timezone),
+      );
+      if (conflict) {
+        const start = toTenantTime(conflict.startAt, timezone).format('DD/MM/YYYY HH:mm');
+        throw AppError.conflict(
+          `La jornada dejaría fuera la cita pendiente del ${start}. Reprográmala o cancélala primero.`,
+          'SCHEDULE_CONFLICTS_WITH_APPOINTMENT',
+        );
+      }
+      return this.professionalRepo.replaceSchedules(actor.tenantId, cleanUuid, validated);
+    });
   }
 
   async addAbsence(actor, uuid, payload) {
     await this.authorizationPolicy.authorize(actor, 'schedules:manage');
-    const cleanUuid = assertUuid(uuid, 'professionalUuid');
-    const existing = await this.professionalRepo.findByUuid(actor.tenantId, cleanUuid);
-    if (!existing) {
-      throw AppError.notFound('Profesional no encontrado en esta organización');
-    }
-
     const startAt = validateIsoDateString(payload.startAt, 'startAt');
     const endAt = validateIsoDateString(payload.endAt, 'endAt');
     if (endAt.getTime() <= startAt.getTime()) {
@@ -104,54 +122,44 @@ export class ProfessionalService {
     }
 
     const reason = cleanString(payload.reason) || 'Ausencia programada';
-    const updated = await this.professionalRepo.addAbsence(actor.tenantId, cleanUuid, {
-      uuid: crypto.randomUUID(),
-      startAt,
-      endAt,
-      reason,
+    return this.withScheduleLock(actor.tenantId, uuid, async (cleanUuid) => {
+      const pending = await this.appointmentRepo.findPendingForProfessional(actor.tenantId, cleanUuid, startAt, endAt);
+      if (pending.length) {
+        throw AppError.conflict(
+          'La ausencia coincide con una cita pendiente. Reprográmala o cancélala antes de bloquear el horario.',
+          'ABSENCE_CONFLICTS_WITH_APPOINTMENT',
+        );
+      }
+      return this.professionalRepo.addAbsence(actor.tenantId, cleanUuid, {
+        uuid: crypto.randomUUID(), startAt, endAt, reason,
+      });
     });
-    return toProfessionalDto(updated);
   }
 
   async removeAbsence(actor, uuid, absenceUuid) {
     await this.authorizationPolicy.authorize(actor, 'schedules:manage');
-    const cleanUuid = assertUuid(uuid, 'professionalUuid');
     const cleanAbsence = assertUuid(absenceUuid, 'absenceUuid');
-    const existing = await this.professionalRepo.findByUuid(actor.tenantId, cleanUuid);
-    if (!existing) {
-      throw AppError.notFound('Profesional no encontrado en esta organización');
-    }
-
-    const updated = await this.professionalRepo.removeAbsence(actor.tenantId, cleanUuid, cleanAbsence);
-    return toProfessionalDto(updated);
+    return this.withScheduleLock(actor.tenantId, uuid, (cleanUuid) =>
+      this.professionalRepo.removeAbsence(actor.tenantId, cleanUuid, cleanAbsence),
+    );
   }
 
   async setActive(actor, uuid, active) {
     await this.authorizationPolicy.authorize(actor, 'professionals:manage');
-    const cleanUuid = assertUuid(uuid, 'professionalUuid');
-    const existing = await this.professionalRepo.findByUuid(actor.tenantId, cleanUuid);
-    if (!existing) {
-      throw AppError.notFound('Profesional no encontrado en esta organización');
-    }
-
     const nextActive = Boolean(active);
-    if (!nextActive) {
-      const pendingCount = await this.appointmentRepo.countFuturePendingByProfessional(
-        actor.tenantId,
-        cleanUuid,
-        new Date(),
-      );
-      if (pendingCount > 0) {
-        throw AppError.conflict(
-          `El profesional tiene ${pendingCount} cita(s) futura(s) pendiente(s). Reprograma o cancela esas citas antes de retirarlo.`,
-          'PROFESSIONAL_HAS_FUTURE_APPOINTMENTS',
+    return this.withScheduleLock(actor.tenantId, uuid, async (cleanUuid) => {
+      if (!nextActive) {
+        const pendingCount = await this.appointmentRepo.countFuturePendingByProfessional(
+          actor.tenantId, cleanUuid, new Date(),
         );
+        if (pendingCount > 0) {
+          throw AppError.conflict(
+            `El profesional tiene ${pendingCount} cita(s) pendiente(s). Reprograma o cancela esas citas antes de retirarlo.`,
+            'PROFESSIONAL_HAS_FUTURE_APPOINTMENTS',
+          );
+        }
       }
-    }
-
-    const updated = await this.professionalRepo.updateByUuid(actor.tenantId, cleanUuid, {
-      active: nextActive,
+      return this.professionalRepo.updateByUuid(actor.tenantId, cleanUuid, { active: nextActive });
     });
-    return toProfessionalDto(updated);
   }
 }

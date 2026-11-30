@@ -21,9 +21,11 @@ export default function ProfessionalsPage() {
 
   const [scheduleTarget, setScheduleTarget] = useState(null);
   const [schedules, setSchedules] = useState([]);
+  const [scheduleError, setScheduleError] = useState('');
 
   const [absenceTarget, setAbsenceTarget] = useState(null);
   const [absenceForm, setAbsenceForm] = useState({ startAt: '', endAt: '', reason: '' });
+  const [absenceError, setAbsenceError] = useState('');
 
   const [saving, setSaving] = useState(false);
 
@@ -66,16 +68,29 @@ export default function ProfessionalsPage() {
 
   const openSchedules = (prof) => {
     setScheduleTarget(prof);
-    const byDay = new Map((prof.schedules || []).map((s) => [s.dayOfWeek, s]));
-    const full = [1, 2, 3, 4, 5, 6, 7].map((day) => {
-      const existing = byDay.get(day);
-      return existing || { dayOfWeek: day, startTime: '09:00', endTime: '18:00', enabled: day <= 5 };
+    setScheduleError('');
+    const full = [1, 2, 3, 4, 5, 6, 7].flatMap((day) => {
+      const existing = (prof.schedules || []).filter((schedule) => schedule.dayOfWeek === day);
+      return existing.length ? existing : [{ dayOfWeek: day, startTime: '09:00', endTime: '18:00', enabled: false }];
     });
     setSchedules(full);
   };
 
+  const updateSchedule = (index, changes) => {
+    setSchedules((previous) => previous.map((row, i) => i === index ? { ...row, ...changes } : row));
+  };
+
+  const addScheduleInterval = (index, dayOfWeek) => {
+    setSchedules((previous) => {
+      const next = [...previous];
+      next.splice(index + 1, 0, { dayOfWeek, startTime: '14:00', endTime: '18:00', enabled: true });
+      return next;
+    });
+  };
+
   const openAbsences = (prof) => {
     setAbsenceTarget(prof);
+    setAbsenceError('');
     const tomorrow = dayjs().tz(tz).add(1, 'day');
     setAbsenceForm({
       startAt: tomorrow.hour(13).minute(0).format('YYYY-MM-DDTHH:mm'),
@@ -107,6 +122,7 @@ export default function ProfessionalsPage() {
   const saveSchedules = async (e) => {
     e.preventDefault();
     if (!scheduleTarget) return;
+    setScheduleError('');
     setSaving(true);
     try {
       await api.put(`/professionals/${scheduleTarget.uuid}/schedules`, { schedules });
@@ -114,7 +130,7 @@ export default function ProfessionalsPage() {
       setScheduleTarget(null);
       await loadProfessionals();
     } catch (err) {
-      notifyError(err.message);
+      setScheduleError(err.message);
     } finally {
       setSaving(false);
     }
@@ -123,6 +139,7 @@ export default function ProfessionalsPage() {
   const handleAddAbsence = async (e) => {
     e.preventDefault();
     if (!absenceTarget) return;
+    setAbsenceError('');
     setSaving(true);
     try {
       const res = await api.post(`/professionals/${absenceTarget.uuid}/absences`, {
@@ -134,7 +151,7 @@ export default function ProfessionalsPage() {
       notifySuccess('Bloqueo de ausencia agregado');
       await loadProfessionals();
     } catch (err) {
-      notifyError(err.message);
+      setAbsenceError(err.message);
     } finally {
       setSaving(false);
     }
@@ -142,13 +159,14 @@ export default function ProfessionalsPage() {
 
   const handleRemoveAbsence = async (absenceUuid) => {
     if (!absenceTarget) return;
+    setAbsenceError('');
     try {
       const res = await api.del(`/professionals/${absenceTarget.uuid}/absences/${absenceUuid}`);
       setAbsenceTarget(res.data);
       notifySuccess('Bloqueo eliminado');
       await loadProfessionals();
     } catch (err) {
-      notifyError(err.message);
+      setAbsenceError(err.message);
     }
   };
 
@@ -231,7 +249,7 @@ export default function ProfessionalsPage() {
             {
               key: 'schedules',
               label: 'Días activos',
-              render: (r) => `${(r.schedules || []).filter((s) => s.enabled).length} días / semana`,
+              render: (r) => `${new Set((r.schedules || []).filter((s) => s.enabled).map((s) => s.dayOfWeek)).size} días / semana`,
             },
             {
               key: 'active',
@@ -360,62 +378,71 @@ export default function ProfessionalsPage() {
         wide
       >
         <form className="form-stack" onSubmit={saveSchedules}>
+          {scheduleError ? <p className="field-error" role="alert">{scheduleError}</p> : null}
           <div style={{ display: 'grid', gap: 'var(--space-sm)' }}>
-            {schedules.map((item, idx) => (
-              <div
-                key={item.dayOfWeek}
-                className="surface-subtle"
-                style={{
-                  padding: 'var(--space-sm) var(--space-md)',
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 'var(--space-sm)',
-                }}
-              >
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-sm)', minWidth: 130, fontWeight: 600 }}>
-                  <input
-                    type="checkbox"
-                    checked={item.enabled}
-                    onChange={(e) =>
-                      setSchedules((prev) =>
-                        prev.map((row, i) => (i === idx ? { ...row, enabled: e.target.checked } : row)),
-                      )
-                    }
-                  />
-                  {WEEKDAY_NAMES[item.dayOfWeek]}
-                </label>
+            {schedules.map((item, idx) => {
+              const hasPreviousInterval = schedules[idx - 1]?.dayOfWeek === item.dayOfWeek;
+              const hasNextInterval = schedules[idx + 1]?.dayOfWeek === item.dayOfWeek;
+              return (
+                <div
+                  key={`${item.dayOfWeek}-${idx}`}
+                  className="surface-subtle"
+                  style={{
+                    padding: 'var(--space-sm) var(--space-md)',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 'var(--space-sm)',
+                  }}
+                >
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-sm)', minWidth: 130, fontWeight: 600 }}>
+                    <input
+                      type="checkbox"
+                      checked={item.enabled}
+                      onChange={(e) => updateSchedule(idx, { enabled: e.target.checked })}
+                    />
+                    {WEEKDAY_NAMES[item.dayOfWeek]}
+                  </label>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)' }}>
-                  <input
-                    type="time"
-                    className="field-control"
-                    style={{ minHeight: 40, width: 'auto' }}
-                    disabled={!item.enabled}
-                    value={item.startTime}
-                    onChange={(e) =>
-                      setSchedules((prev) =>
-                        prev.map((row, i) => (i === idx ? { ...row, startTime: e.target.value } : row)),
-                      )
-                    }
-                  />
-                  <span>a</span>
-                  <input
-                    type="time"
-                    className="field-control"
-                    style={{ minHeight: 40, width: 'auto' }}
-                    disabled={!item.enabled}
-                    value={item.endTime}
-                    onChange={(e) =>
-                      setSchedules((prev) =>
-                        prev.map((row, i) => (i === idx ? { ...row, endTime: e.target.value } : row)),
-                      )
-                    }
-                  />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)' }}>
+                    <input
+                      type="time"
+                      className="field-control"
+                      style={{ minHeight: 40, width: 'auto' }}
+                      disabled={!item.enabled}
+                      aria-label={`Inicio del tramo · ${WEEKDAY_NAMES[item.dayOfWeek]}`}
+                      value={item.startTime}
+                      required
+                      onChange={(e) => updateSchedule(idx, { startTime: e.target.value })}
+                    />
+                    <span>a</span>
+                    <input
+                      type="time"
+                      className="field-control"
+                      style={{ minHeight: 40, width: 'auto' }}
+                      disabled={!item.enabled}
+                      aria-label={`Fin del tramo · ${WEEKDAY_NAMES[item.dayOfWeek]}`}
+                      value={item.endTime}
+                      required
+                      onChange={(e) => updateSchedule(idx, { endTime: e.target.value })}
+                    />
+                  </div>
+                  <div className="page-actions">
+                    {!hasNextInterval ? (
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => addScheduleInterval(idx, item.dayOfWeek)}>
+                        Añadir tramo
+                      </button>
+                    ) : null}
+                    {hasPreviousInterval || hasNextInterval ? (
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSchedules((previous) => previous.filter((_, index) => index !== idx))}>
+                        Quitar tramo
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--space-sm)' }}>
@@ -438,6 +465,7 @@ export default function ProfessionalsPage() {
       >
         <div style={{ display: 'grid', gap: 'var(--space-lg)' }}>
           <form className="form-stack" onSubmit={handleAddAbsence}>
+            {absenceError ? <p className="field-error" role="alert">{absenceError}</p> : null}
             <div className="form-grid-2">
               <div className="field">
                 <label htmlFor="abs-start" className="field-label">

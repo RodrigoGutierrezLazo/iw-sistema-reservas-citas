@@ -1,11 +1,6 @@
 import { AppError } from '../utils/AppError.js';
-import {
-  dayjs,
-  getIsoWeekday,
-  intervalsOverlap,
-  parseTenantDateTime,
-  toTenantTime,
-} from '../utils/date.js';
+import { overlapsAnyInterval, workingIntervalsForDate } from '../utils/appointmentSchedule.js';
+import { dayjs, getIsoWeekday, toTenantTime } from '../utils/date.js';
 import { assertUuid, validateYmdDateString } from '../validators/domainValidators.js';
 
 const SLOT_STEP_MINUTES = 15;
@@ -16,12 +11,14 @@ export class AvailabilityService {
     professionalRepo,
     serviceRepo,
     appointmentRepo,
+    appointmentService,
     authorizationPolicy,
   }) {
     this.organizationRepo = organizationRepo;
     this.professionalRepo = professionalRepo;
     this.serviceRepo = serviceRepo;
     this.appointmentRepo = appointmentRepo;
+    this.appointmentService = appointmentService;
     this.authorizationPolicy = authorizationPolicy;
   }
 
@@ -29,13 +26,16 @@ export class AvailabilityService {
     await this.authorizationPolicy.authorize(actor, 'availability:read');
 
     const cleanProfUuid = assertUuid(professionalUuid, 'professionalUuid');
-    const cleanServiceUuid = assertUuid(serviceUuid, 'serviceUuid');
     const cleanDate = validateYmdDateString(date, 'date');
+    const appointment = excludeAppointmentUuid
+      ? await this.appointmentService.getReschedulableAppointment(actor, excludeAppointmentUuid)
+      : null;
+    const cleanServiceUuid = appointment?.serviceUuid || assertUuid(serviceUuid, 'serviceUuid');
 
     const [org, prof, service] = await Promise.all([
       this.organizationRepo.findByUuid(actor.tenantId),
       this.professionalRepo.findByUuid(actor.tenantId, cleanProfUuid),
-      this.serviceRepo.findByUuid(actor.tenantId, cleanServiceUuid),
+      appointment ? null : this.serviceRepo.findByUuid(actor.tenantId, cleanServiceUuid),
     ]);
 
     if (!org || !org.active) {
@@ -44,73 +44,44 @@ export class AvailabilityService {
     if (!prof || !prof.active) {
       throw AppError.notFound('Profesional activo no encontrado en esta organización');
     }
-    if (!service || !service.active) {
+    if (!appointment && !service?.active) {
       throw AppError.notFound('Servicio activo no encontrado en esta organización');
     }
 
     const tz = org.timezone || 'America/Lima';
-    const dayStart = dayjs.tz(cleanDate, 'YYYY-MM-DD', tz).startOf('day');
-    const dayEnd = dayStart.add(1, 'day');
-    const isoDay = getIsoWeekday(dayStart);
-
-    const schedule = (prof.schedules || []).find((s) => s.dayOfWeek === isoDay);
-    if (!schedule || !schedule.enabled) {
-      return {
-        date: cleanDate,
-        timezone: tz,
-        professionalUuid: cleanProfUuid,
-        serviceUuid: cleanServiceUuid,
-        durationMinutes: service.durationMinutes,
-        schedule: schedule || null,
-        slots: [],
-      };
-    }
-
-    const shiftStart = parseTenantDateTime(cleanDate, schedule.startTime, tz);
-    const shiftEnd = parseTenantDateTime(cleanDate, schedule.endTime, tz);
-
-    const existingAppointments = await this.appointmentRepo.findActiveForProfessionalRange(
-      actor.tenantId,
-      cleanProfUuid,
-      dayStart.toDate(),
-      dayEnd.toDate(),
-    );
-
-    const blockingAppointments = existingAppointments.filter(
-      (appt) => !excludeAppointmentUuid || appt.uuid !== excludeAppointmentUuid,
-    );
-    const absences = prof.absences || [];
-    const nowTenant = toTenantTime(new Date(), tz);
+    const durationMinutes = appointment ? appointment.agreedDurationMinutes : service.durationMinutes;
+    const isoDay = getIsoWeekday(dayjs.tz(cleanDate, 'YYYY-MM-DD', tz));
+    const schedules = (prof.schedules || []).filter((schedule) => schedule.dayOfWeek === isoDay);
+    const workingIntervals = workingIntervalsForDate(schedules, cleanDate, tz);
     const slots = [];
 
-    let cursor = shiftStart;
-    while (true) {
-      const slotEnd = cursor.add(service.durationMinutes, 'minute');
-      if (slotEnd.isAfter(shiftEnd)) {
-        break;
-      }
-
-      const isFuture = cursor.isAfter(nowTenant);
-      const startDate = cursor.toDate();
-      const endDate = slotEnd.toDate();
-
-      const blockedByAbsence = absences.some((abs) =>
-        intervalsOverlap(startDate, endDate, abs.startAt, abs.endAt),
+    if (workingIntervals.length) {
+      const existingAppointments = await this.appointmentRepo.findOverlappingForProfessional(
+        actor.tenantId,
+        cleanProfUuid,
+        workingIntervals[0].startAt,
+        workingIntervals.at(-1).endAt,
+        { excludeUuid: appointment?.uuid },
       );
-      const blockedByAppt = blockingAppointments.some((appt) =>
-        intervalsOverlap(startDate, endDate, appt.startAt, appt.endAt),
-      );
-
-      if (isFuture && !blockedByAbsence && !blockedByAppt) {
-        slots.push({
-          startAt: startDate.toISOString(),
-          endAt: endDate.toISOString(),
-          startTime: cursor.format('HH:mm'),
-          endTime: slotEnd.format('HH:mm'),
-        });
+      const blocked = [...(prof.absences || []), ...existingAppointments];
+      const now = Date.now();
+      for (const interval of workingIntervals) {
+        let start = dayjs(interval.startAt);
+        while (true) {
+          const startAt = start.toDate();
+          const endAt = start.add(durationMinutes, 'minute').toDate();
+          if (endAt > interval.endAt) break;
+          if (startAt.getTime() > now && !overlapsAnyInterval(startAt, endAt, blocked)) {
+            slots.push({
+              startAt: startAt.toISOString(),
+              endAt: endAt.toISOString(),
+              startTime: toTenantTime(startAt, tz).format('HH:mm'),
+              endTime: toTenantTime(endAt, tz).format('HH:mm'),
+            });
+          }
+          start = start.add(SLOT_STEP_MINUTES, 'minute');
+        }
       }
-
-      cursor = cursor.add(SLOT_STEP_MINUTES, 'minute');
     }
 
     return {
@@ -118,13 +89,9 @@ export class AvailabilityService {
       timezone: tz,
       professionalUuid: cleanProfUuid,
       serviceUuid: cleanServiceUuid,
-      durationMinutes: service.durationMinutes,
-      schedule: {
-        dayOfWeek: schedule.dayOfWeek,
-        startTime: schedule.startTime,
-        endTime: schedule.endTime,
-        enabled: true,
-      },
+      durationMinutes,
+      schedule: schedules[0] || null,
+      schedules,
       slots,
     };
   }

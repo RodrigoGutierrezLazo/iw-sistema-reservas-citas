@@ -26,6 +26,9 @@ import { NotificationService } from './services/NotificationService.js';
 import { ProfessionalService } from './services/ProfessionalService.js';
 import { ServiceCatalogService } from './services/ServiceCatalogService.js';
 import { UserRoleService } from './services/UserRoleService.js';
+import { KeyedMutex } from './utils/mutex.js';
+
+const scheduleMutex = new KeyedMutex();
 
 export function buildContainer() {
   const organizationRepo = new OrganizationRepository();
@@ -60,21 +63,15 @@ export function buildContainer() {
   });
 
   const professionalService = new ProfessionalService({
+    organizationRepo,
     professionalRepo,
     appointmentRepo,
     authorizationPolicy,
+    scheduleMutex,
   });
 
   const serviceCatalogService = new ServiceCatalogService({
     serviceRepo,
-    authorizationPolicy,
-  });
-
-  const availabilityService = new AvailabilityService({
-    organizationRepo,
-    professionalRepo,
-    serviceRepo,
-    appointmentRepo,
     authorizationPolicy,
   });
 
@@ -86,6 +83,16 @@ export function buildContainer() {
     appointmentRepo,
     authorizationPolicy,
     notificationService,
+    scheduleMutex,
+  });
+
+  const availabilityService = new AvailabilityService({
+    organizationRepo,
+    professionalRepo,
+    serviceRepo,
+    appointmentRepo,
+    appointmentService,
+    authorizationPolicy,
   });
 
   const dashboardService = new DashboardService({

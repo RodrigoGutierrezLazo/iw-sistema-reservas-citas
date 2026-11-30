@@ -22,6 +22,7 @@ export async function confirmAction({
   inputLabel = 'Motivo',
   inputPlaceholder = 'Describe brevemente el motivo...',
   isDestructive = true,
+  target,
 }) {
   const result = await Swal.fire({
     titleText: title,
@@ -32,6 +33,7 @@ export async function confirmAction({
     cancelButtonText: cancelText,
     reverseButtons: true,
     focusCancel: isDestructive,
+    ...(target ? { target, topLayer: typeof target.showPopover === 'function', keydownListenerCapture: true } : {}),
     ...(withInput
       ? {
           input: 'text',

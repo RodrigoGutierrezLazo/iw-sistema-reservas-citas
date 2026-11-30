@@ -18,3 +18,17 @@ test('la confirmación entrega el nombre a SweetAlert2 como texto literal', asyn
 
   assert.deepEqual(await confirmAction({ title, text }), { confirmed: true, value: '' });
 });
+
+test('una confirmación se monta dentro de su diálogo nativo y captura el teclado', async (t) => {
+  const originalFire = Swal.fire;
+  t.after(() => { Swal.fire = originalFire; });
+  const dialog = { showPopover() {} };
+  Swal.fire = async (options) => {
+    assert.equal(options.target, dialog);
+    assert.equal(options.keydownListenerCapture, true);
+    assert.equal(options.topLayer, true);
+    return { isConfirmed: false };
+  };
+
+  assert.deepEqual(await confirmAction({ title: 'Cancelar cita', target: dialog }), { confirmed: false, value: '' });
+});

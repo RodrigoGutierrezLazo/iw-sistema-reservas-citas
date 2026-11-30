@@ -1,8 +1,8 @@
 import { CalendarClock, CheckCheck, CheckCircle2, Trash2, UserX, XCircle } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { api } from '../../services/api.js';
-import { confirmAction, notifyError, notifySuccess } from '../../utils/alerts.js';
+import { confirmAction, notifySuccess } from '../../utils/alerts.js';
 import { formatCurrency, formatDateInput, formatDateTime, shortUuid } from '../../utils/formatters.js';
 import { NativeDialog } from '../ui/NativeDialog.jsx';
 import { StatusBadge } from '../ui/StatusBadge.jsx';
@@ -16,6 +16,7 @@ export function AppointmentActionDialog({
 }) {
   const { organization, hasPermission, user } = useAuth();
   const tz = organization?.timezone || 'America/Lima';
+  const dialogContent = useRef(null);
 
   const [mode, setMode] = useState('detail'); // 'detail' | 'reschedule'
   const [rescheduleDate, setRescheduleDate] = useState('');
@@ -24,6 +25,7 @@ export function AppointmentActionDialog({
   const [selectedSlot, setSelectedSlot] = useState('');
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     if (open && appointment) {
@@ -32,27 +34,40 @@ export function AppointmentActionDialog({
       setRescheduleProfUuid(appointment.professionalUuid);
       setSelectedSlot('');
       setSlots([]);
+      setError('');
     }
   }, [open, appointment, tz]);
 
   useEffect(() => {
-    if (mode !== 'reschedule' || !appointment || !rescheduleDate || !rescheduleProfUuid) return;
+    if (!open || mode !== 'reschedule' || !appointment) return;
+    setSlots([]);
+    setSelectedSlot('');
+    setError('');
+    if (!rescheduleDate || !rescheduleProfUuid) {
+      setLoadingSlots(false);
+      return;
+    }
+
+    let current = true;
     setLoadingSlots(true);
+    const params = new URLSearchParams({
+      professionalUuid: rescheduleProfUuid,
+      date: rescheduleDate,
+      excludeAppointmentUuid: appointment.uuid,
+    });
     api
-      .get(
-        `/availability?professionalUuid=${encodeURIComponent(rescheduleProfUuid)}&date=${encodeURIComponent(
-          rescheduleDate,
-        )}&serviceUuid=${encodeURIComponent(appointment.serviceUuid)}&excludeAppointmentUuid=${encodeURIComponent(
-          appointment.uuid,
-        )}`,
-      )
+      .get(`/availability?${params}`)
       .then((res) => {
-        setSlots(res.data.slots || []);
-        setSelectedSlot('');
+        if (current) setSlots(res.data.slots || []);
       })
-      .catch((err) => notifyError(err.message))
-      .finally(() => setLoadingSlots(false));
-  }, [mode, appointment, rescheduleDate, rescheduleProfUuid]);
+      .catch((err) => {
+        if (current) setError(err.message);
+      })
+      .finally(() => {
+        if (current) setLoadingSlots(false);
+      });
+    return () => { current = false; };
+  }, [open, mode, appointment, rescheduleDate, rescheduleProfUuid]);
 
   if (!appointment) return null;
 
@@ -71,15 +86,20 @@ export function AppointmentActionDialog({
   const canDeleteCancelled =
     appointment.status === 'cancelada' && hasPermission('appointments:delete');
 
+  const confirmInDialog = (options) => confirmAction({
+    ...options,
+    target: dialogContent.current?.closest('dialog'),
+  });
+
   const runStatus = async (nextStatus, { requireConfirm = false, withReason = false } = {}) => {
     let cancelReason = '';
     if (requireConfirm) {
-      const check = await confirmAction({
+      const check = await confirmInDialog({
         title: nextStatus === 'cancelada' ? '¿Cancelar esta cita?' : 'Confirmar cambio de estado',
         text:
           nextStatus === 'cancelada'
             ? 'El horario quedará liberado inmediatamente para otras reservas.'
-            : `Se actualizará el estado a "${nextStatus}".`,
+            : 'La cita se marcará como «No asistió».',
         confirmText: nextStatus === 'cancelada' ? 'Sí, cancelar cita' : 'Confirmar',
         withInput: withReason,
         isDestructive: nextStatus === 'cancelada' || nextStatus === 'no_asistio',
@@ -88,6 +108,7 @@ export function AppointmentActionDialog({
       cancelReason = check.value;
     }
 
+    setError('');
     setBusy(true);
     try {
       await api.patch(`/appointments/${appointment.uuid}/status`, {
@@ -98,7 +119,7 @@ export function AppointmentActionDialog({
       onUpdated?.();
       onClose();
     } catch (err) {
-      notifyError(err.message);
+      setError(err.message);
     } finally {
       setBusy(false);
     }
@@ -106,10 +127,11 @@ export function AppointmentActionDialog({
 
   const runReschedule = async (e) => {
     e.preventDefault();
-    if (!selectedSlot) {
-      notifyError('Selecciona un horario disponible');
+    if (!selectedSlot || loadingSlots) {
+      setError('Selecciona un horario disponible');
       return;
     }
+    setError('');
     setBusy(true);
     try {
       await api.patch(`/appointments/${appointment.uuid}/reschedule`, {
@@ -120,20 +142,21 @@ export function AppointmentActionDialog({
       onUpdated?.();
       onClose();
     } catch (err) {
-      notifyError(err.message);
+      setError(err.message);
     } finally {
       setBusy(false);
     }
   };
 
   const runDelete = async () => {
-    const check = await confirmAction({
+    const check = await confirmInDialog({
       title: '¿Eliminar registro cancelado?',
       text: 'Esta acción depura definitivamente la cita cancelada registrada por error.',
       confirmText: 'Eliminar registro',
       isDestructive: true,
     });
     if (!check.confirmed) return;
+    setError('');
     setBusy(true);
     try {
       await api.del(`/appointments/${appointment.uuid}`);
@@ -141,7 +164,7 @@ export function AppointmentActionDialog({
       onUpdated?.();
       onClose();
     } catch (err) {
-      notifyError(err.message);
+      setError(err.message);
     } finally {
       setBusy(false);
     }
@@ -154,8 +177,9 @@ export function AppointmentActionDialog({
       title={mode === 'reschedule' ? 'Reprogramar cita' : 'Detalle de cita'}
       wide={mode === 'reschedule'}
     >
+      {error ? <p className="field-error" role="alert">{error}</p> : null}
       {mode === 'detail' ? (
-        <div style={{ display: 'grid', gap: 'var(--space-md)' }}>
+        <div ref={dialogContent} style={{ display: 'grid', gap: 'var(--space-md)' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 'var(--space-sm)', alignItems: 'center' }}>
             <StatusBadge status={appointment.status} />
             <span className="uuid-chip">UUID: {shortUuid(appointment.uuid)}</span>
@@ -322,11 +346,11 @@ export function AppointmentActionDialog({
             <span className="field-label">Horarios disponibles ({appointment.agreedDurationMinutes} min)</span>
             {loadingSlots ? (
               <p style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-muted)' }}>Calculando disponibilidad...</p>
-            ) : slots.length === 0 ? (
+            ) : slots.length === 0 && !error ? (
               <p style={{ fontSize: 'var(--text-sm)', color: 'var(--danger-ink)' }}>
                 No existen espacios disponibles en esa fecha. Prueba con otro día o especialista.
               </p>
-            ) : (
+            ) : slots.length > 0 ? (
               <div className="slots-grid">
                 {slots.map((slot) => (
                   <button
@@ -340,14 +364,14 @@ export function AppointmentActionDialog({
                   </button>
                 ))}
               </div>
-            )}
+            ) : null}
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--space-sm)' }}>
-            <button type="button" className="btn btn-secondary" onClick={() => setMode('detail')}>
+            <button type="button" className="btn btn-secondary" onClick={() => { setError(''); setMode('detail'); }}>
               Volver
             </button>
-            <button type="submit" className="btn btn-primary" disabled={busy || !selectedSlot}>
+            <button type="submit" className="btn btn-primary" disabled={busy || loadingSlots || !selectedSlot}>
               {busy ? 'Guardando...' : 'Confirmar reprogramación'}
             </button>
           </div>
