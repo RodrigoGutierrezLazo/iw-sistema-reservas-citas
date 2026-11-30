@@ -14,7 +14,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useTheme } from '../../context/ThemeContext.jsx';
@@ -26,6 +26,22 @@ export function AppShell() {
   const { theme, toggleTheme } = useTheme();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const menuButton = useRef(null);
+  const closeMenuButton = useRef(null);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const trigger = menuButton.current;
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') setMobileMenuOpen(false);
+    };
+    closeMenuButton.current?.focus();
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      window.removeEventListener('keydown', closeOnEscape);
+      trigger?.focus();
+    };
+  }, [mobileMenuOpen]);
 
   const navItems = [
     {
@@ -94,7 +110,7 @@ export function AppShell() {
         />
       ) : null}
 
-      <aside className={`app-sidebar${mobileMenuOpen ? ' mobile-open' : ''}`} aria-label="Navegación lateral">
+      <aside id="main-navigation" className={`app-sidebar${mobileMenuOpen ? ' mobile-open' : ''}`} aria-label="Navegación lateral">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div className="brand-mark">
             <div className="brand-emblem" aria-hidden="true">
@@ -110,6 +126,7 @@ export function AppShell() {
               type="button"
               className="btn btn-ghost btn-sm"
               aria-label="Cerrar menú"
+              ref={closeMenuButton}
               onClick={() => setMobileMenuOpen(false)}
             >
               <X size={18} aria-hidden="true" />
@@ -168,7 +185,9 @@ export function AppShell() {
               type="button"
               className="btn btn-secondary btn-sm mobile-menu-btn"
               aria-label="Abrir menú de navegación"
+              aria-controls="main-navigation"
               aria-expanded={mobileMenuOpen}
+              ref={menuButton}
               onClick={() => setMobileMenuOpen(true)}
             >
               <Menu size={18} aria-hidden="true" />

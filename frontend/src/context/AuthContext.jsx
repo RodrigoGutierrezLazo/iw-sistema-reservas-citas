@@ -1,68 +1,83 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api } from '../services/api.js';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { api, onSessionRevalidation } from '../services/api.js';
 
 const AuthContext = createContext(null);
+const emptySession = {
+  loading: false,
+  authenticated: false,
+  user: null,
+  organization: null,
+  permissions: [],
+  unreadNotifications: 0,
+};
+
+function authenticatedSession(data) {
+  return {
+    loading: false,
+    authenticated: true,
+    user: data.user,
+    organization: data.organization,
+    permissions: data.permissions || [],
+    unreadNotifications: data.unreadNotifications || 0,
+  };
+}
 
 export function AuthProvider({ children }) {
-  const [session, setSession] = useState({
-    loading: true,
-    authenticated: false,
-    user: null,
-    organization: null,
-    permissions: [],
-    unreadNotifications: 0,
-  });
+  const [session, setSession] = useState({ ...emptySession, loading: true });
+  const [sessionError, setSessionError] = useState('');
+  const pendingRefresh = useRef(null);
 
-  const refreshMe = useCallback(async () => {
-    try {
-      const res = await api.get('/auth/session');
-      if (!res.data?.authenticated) {
-        setSession({
-          loading: false,
-          authenticated: false,
-          user: null,
-          organization: null,
-          permissions: [],
-          unreadNotifications: 0,
+  const cancelRefresh = useCallback(() => {
+    pendingRefresh.current?.controller.abort();
+    pendingRefresh.current = null;
+  }, []);
+
+  const refreshMe = useCallback(() => {
+    if (pendingRefresh.current) return pendingRefresh.current.promise;
+    const task = { controller: new AbortController() };
+    const { signal } = task.controller;
+    task.promise = (async () => {
+      try {
+        const { data } = await api.get('/auth/session', { signal });
+        if (signal.aborted) return false;
+        setSessionError('');
+        setSession((previous) => {
+          if (!data.authenticated) return { ...emptySession, expired: previous.authenticated || previous.expired };
+          const next = authenticatedSession(data);
+          if (previous.permissions.join(' ') === next.permissions.join(' ')) next.permissions = previous.permissions;
+          return next;
         });
+        return data.authenticated;
+      } catch (error) {
+        if (!signal.aborted) {
+          setSessionError(error.message);
+          setSession((previous) => ({ ...previous, loading: false }));
+        }
         return false;
+      } finally {
+        if (pendingRefresh.current === task) pendingRefresh.current = null;
       }
-      setSession({
-        loading: false,
-        authenticated: true,
-        user: res.data.user,
-        organization: res.data.organization,
-        permissions: res.data.permissions || [],
-        unreadNotifications: res.data.unreadNotifications || 0,
-      });
-      return true;
-    } catch {
-      setSession({
-        loading: false,
-        authenticated: false,
-        user: null,
-        organization: null,
-        permissions: [],
-        unreadNotifications: 0,
-      });
-      return false;
-    }
+    })();
+    pendingRefresh.current = task;
+    return task.promise;
   }, []);
 
   useEffect(() => {
+    const unsubscribe = onSessionRevalidation(refreshMe);
+    window.addEventListener('focus', refreshMe);
     refreshMe();
-  }, [refreshMe]);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', refreshMe);
+      cancelRefresh();
+    };
+  }, [cancelRefresh, refreshMe]);
 
   const login = async ({ organizationSlug, email, password }) => {
     const res = await api.post('/auth/login', { organizationSlug, email, password });
-    setSession({
-      loading: false,
-      authenticated: true,
-      user: res.data.user,
-      organization: res.data.organization,
-      permissions: res.data.permissions || [],
-      unreadNotifications: res.data.unreadNotifications || 0,
-    });
+    cancelRefresh();
+    setSessionError('');
+    setSession(authenticatedSession(res.data));
     return res.data;
   };
 
@@ -72,14 +87,9 @@ export function AuthProvider({ children }) {
     } catch {
       // Limpiar estado local incluso si expiró
     }
-    setSession({
-      loading: false,
-      authenticated: false,
-      user: null,
-      organization: null,
-      permissions: [],
-      unreadNotifications: 0,
-    });
+    cancelRefresh();
+    setSessionError('');
+    setSession(emptySession);
   };
 
   const hasPermission = useCallback(
@@ -100,6 +110,7 @@ export function AuthProvider({ children }) {
     <AuthContext.Provider
       value={{
         ...session,
+        sessionError,
         login,
         logout,
         refreshMe,

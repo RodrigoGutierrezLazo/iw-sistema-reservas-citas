@@ -10,6 +10,11 @@ export class AppointmentController {
     res.status(200).json({ status: 'ok', data: data.items, pagination: data.pagination });
   });
 
+  listFilterServices = asyncHandler(async (req, res) => {
+    const data = await this.appointmentService.getFilterServices(req.auth);
+    res.status(200).json({ status: 'ok', data });
+  });
+
   getByUuid = asyncHandler(async (req, res) => {
     const data = await this.appointmentService.getByUuid(req.auth, req.params.uuid);
     res.status(200).json({ status: 'ok', data });

@@ -1,4 +1,23 @@
 /* Estilización de FullCalendar alineada a tokens OKLCH */
+.calendar-panel {
+  min-width: 0;
+  padding: var(--space-md);
+}
+
+.calendar-status,
+.calendar-panel .query-error {
+  margin-bottom: var(--space-sm);
+}
+
+.calendar-status {
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+}
+
+.calendar-status:empty {
+  display: none;
+}
+
 .fc {
   --fc-border-color: var(--border-subtle);
   --fc-page-bg-color: var(--surface-elevated);
@@ -67,4 +86,20 @@
   font-size: 0.78rem;
   font-weight: 600;
   cursor: pointer;
+}
+
+@media (max-width: 600px) {
+  .fc .fc-toolbar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .fc .fc-toolbar-chunk:nth-child(2) {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  .fc .fc-toolbar-chunk:last-child {
+    justify-self: end;
+  }
 }

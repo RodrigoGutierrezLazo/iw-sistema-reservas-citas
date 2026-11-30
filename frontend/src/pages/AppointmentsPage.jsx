@@ -4,25 +4,22 @@ import { Link } from 'react-router-dom';
 import { AppointmentActionDialog } from '../components/appointments/AppointmentActionDialog.jsx';
 import { EmptyState } from '../components/ui/EmptyState.jsx';
 import { NativeDialog } from '../components/ui/NativeDialog.jsx';
+import { QueryError } from '../components/ui/QueryError.jsx';
 import { ResponsiveTable } from '../components/ui/ResponsiveTable.jsx';
 import { StatusBadge } from '../components/ui/StatusBadge.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
+import { useLatestQuery } from '../hooks/useLatestQuery.js';
 import { api } from '../services/api.js';
-import { notifyError, notifySuccess } from '../utils/alerts.js';
+import { notifySuccess } from '../utils/alerts.js';
 import { formatCurrency, formatDateTime, formatTime } from '../utils/formatters.js';
 
 export default function AppointmentsPage() {
   const { organization, hasPermission, user } = useAuth();
   const tz = organization?.timezone || 'America/Lima';
   const canReadAll = hasPermission('appointments:read:all');
-
-  const [appointments, setAppointments] = useState([]);
-  const [pagination, setPagination] = useState({ page: 1, totalPages: 1, total: 0 });
-  const [loading, setLoading] = useState(true);
-
-  const [professionals, setProfessionals] = useState([]);
-  const [services, setServices] = useState([]);
-  const [clients, setClients] = useState([]);
+  const canReadProfessionals = hasPermission('professionals:read');
+  const canEdit = hasPermission('appointments:update');
+  const canReadClients = hasPermission('clients:read');
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -39,6 +36,7 @@ export default function AppointmentsPage() {
   const [editTarget, setEditTarget] = useState(null);
   const [editForm, setEditForm] = useState({ clientUuid: '', serviceUuid: '', notes: '' });
   const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState('');
 
   useEffect(() => {
     document.title = `Citas | ${organization?.name || 'AgendaSaaS'}`;
@@ -52,48 +50,36 @@ export default function AppointmentsPage() {
     return () => clearTimeout(t);
   }, [searchInput]);
 
-  useEffect(() => {
-    const reqs = [api.get('/professionals'), api.get('/services')];
-    if (hasPermission('clients:read')) reqs.push(api.get('/clients?limit=150'));
+  const loadOptions = useCallback(async (signal) => {
+    const [pRes, sRes, cRes] = await Promise.all([
+      canReadProfessionals ? api.get('/professionals', { signal }) : null,
+      api.get('/appointments/filter-services', { signal }),
+      canEdit && canReadClients ? api.get('/clients?limit=150', { signal }) : null,
+    ]);
+    return { professionals: pRes?.data || [], services: sRes.data, clients: cRes?.data || [] };
+  }, [canReadProfessionals, canEdit, canReadClients]);
+  const options = useLatestQuery(loadOptions);
+  const { professionals = [], services = [], clients = [] } = options.data || {};
 
-    Promise.all(reqs)
-      .then(([pRes, sRes, cRes]) => {
-        setProfessionals(pRes.data || []);
-        setServices(sRes.data || []);
-        if (cRes) setClients(cRes.data || []);
-      })
-      .catch(() => {});
-  }, [hasPermission]);
-
-  const loadAppointments = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({
-        page: String(filters.page),
-        limit: '15',
-      });
-      if (debouncedSearch) params.set('search', debouncedSearch);
-      if (filters.professionalUuid) params.set('professionalUuid', filters.professionalUuid);
-      if (filters.serviceUuid) params.set('serviceUuid', filters.serviceUuid);
-      if (filters.status) params.set('status', filters.status);
-      if (filters.from) params.set('from', filters.from);
-      if (filters.to) params.set('to', filters.to);
-
-      const res = await api.get(`/appointments?${params.toString()}`);
-      setAppointments(res.data || []);
-      setPagination(res.pagination || { page: 1, totalPages: 1, total: 0 });
-    } catch (err) {
-      notifyError(err.message || 'No se pudieron consultar las citas');
-    } finally {
-      setLoading(false);
+  const loadAppointments = useCallback((signal) => {
+    const params = new URLSearchParams({ page: String(filters.page), limit: '15' });
+    if (canReadAll && debouncedSearch) params.set('search', debouncedSearch);
+    if (canReadAll && canReadProfessionals && filters.professionalUuid) {
+      params.set('professionalUuid', filters.professionalUuid);
     }
-  }, [filters, debouncedSearch]);
-
-  useEffect(() => {
-    loadAppointments();
-  }, [loadAppointments]);
+    for (const key of ['serviceUuid', 'status', 'from', 'to']) {
+      if (filters[key]) params.set(key, filters[key]);
+    }
+    return api.get(`/appointments?${params}`, { signal });
+  }, [filters, debouncedSearch, canReadAll, canReadProfessionals]);
+  const invalidRange = filters.from && filters.to && filters.from > filters.to;
+  const searchPending = canReadAll && searchInput.trim() !== debouncedSearch;
+  const query = useLatestQuery(invalidRange || searchPending ? null : loadAppointments);
+  const appointments = query.data?.data || [];
+  const pagination = query.data?.pagination;
 
   const openEditDetails = (appt) => {
+    setEditError('');
     setEditTarget(appt);
     setEditForm({
       clientUuid: appt.clientUuid,
@@ -104,15 +90,16 @@ export default function AppointmentsPage() {
 
   const handleSaveEdit = async (e) => {
     e.preventDefault();
-    if (!editTarget) return;
+    if (!editTarget || savingEdit) return;
+    setEditError('');
     setSavingEdit(true);
     try {
       await api.patch(`/appointments/${editTarget.uuid}`, editForm);
       notifySuccess('Datos de la cita actualizados');
       setEditTarget(null);
-      await loadAppointments();
+      query.reload();
     } catch (err) {
-      notifyError(err.message);
+      setEditError(err.message);
     } finally {
       setSavingEdit(false);
     }
@@ -127,7 +114,8 @@ export default function AppointmentsPage() {
           </span>
           <h1>{user?.role === 'cliente' ? 'Mis Citas' : 'Gestión y Búsqueda de Citas'}</h1>
           <p className="page-subtitle">
-            Filtra por cliente, profesional, servicio, estado o rango de fechas ({pagination.total} registros).
+            Filtra por cliente, profesional, servicio, estado o rango de fechas.
+            {pagination ? ` ${pagination.total} registros.` : ''}
           </p>
         </div>
 
@@ -146,7 +134,8 @@ export default function AppointmentsPage() {
           className="surface-panel filter-bar"
           onSubmit={(e) => {
             e.preventDefault();
-            loadAppointments();
+            setDebouncedSearch(searchInput.trim());
+            setFilters((f) => ({ ...f, page: 1 }));
           }}
         >
           {canReadAll ? (
@@ -165,7 +154,7 @@ export default function AppointmentsPage() {
             </div>
           ) : null}
 
-          {canReadAll ? (
+          {canReadAll && canReadProfessionals ? (
             <div className="field">
               <label htmlFor="appt-prof" className="field-label">
                 Profesional
@@ -199,7 +188,7 @@ export default function AppointmentsPage() {
               <option value="">Todos</option>
               {services.map((s) => (
                 <option key={s.uuid} value={s.uuid}>
-                  {s.name}
+                  {s.name}{s.active ? '' : ' (inactivo)'}
                 </option>
               ))}
             </select>
@@ -233,6 +222,8 @@ export default function AppointmentsPage() {
               type="date"
               className="field-control"
               value={filters.from}
+              aria-invalid={Boolean(invalidRange)}
+              aria-describedby={invalidRange ? 'appointment-range-error' : undefined}
               onChange={(e) => setFilters((f) => ({ ...f, from: e.target.value, page: 1 }))}
             />
           </div>
@@ -246,6 +237,8 @@ export default function AppointmentsPage() {
               type="date"
               className="field-control"
               value={filters.to}
+              aria-invalid={Boolean(invalidRange)}
+              aria-describedby={invalidRange ? 'appointment-range-error' : undefined}
               onChange={(e) => setFilters((f) => ({ ...f, to: e.target.value, page: 1 }))}
             />
           </div>
@@ -264,9 +257,11 @@ export default function AppointmentsPage() {
         </form>
       </search>
 
-      {loading ? (
-        <p style={{ color: 'var(--ink-muted)' }}>Cargando citas...</p>
-      ) : (
+      {options.error ? <QueryError message={options.error} onRetry={options.reload} /> : null}
+      {invalidRange ? <p id="appointment-range-error" className="field-error" role="alert">La fecha Desde debe ser anterior o igual a la fecha Hasta.</p> : null}
+      {query.error ? <QueryError message={query.error} onRetry={query.reload} /> : null}
+      {!invalidRange && (query.loading || searchPending) ? <p role="status">Cargando citas…</p> : null}
+      {query.data ? (
         <ResponsiveTable
           caption="Listado de reservas filtradas"
           rowKey={(r) => r.uuid}
@@ -331,7 +326,7 @@ export default function AppointmentsPage() {
                     <Eye size={14} aria-hidden="true" />
                     Gestionar
                   </button>
-                  {hasPermission('appointments:update') &&
+                  {canEdit && options.data &&
                   ['programada', 'confirmada'].includes(r.status) ? (
                     <button
                       type="button"
@@ -347,9 +342,9 @@ export default function AppointmentsPage() {
             },
           ]}
         />
-      )}
+      ) : null}
 
-      {pagination.totalPages > 1 ? (
+      {pagination?.totalPages > 1 ? (
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
             Página {pagination.page} de {pagination.totalPages}
@@ -379,7 +374,7 @@ export default function AppointmentsPage() {
         appointment={selectedAppt}
         open={Boolean(selectedAppt)}
         onClose={() => setSelectedAppt(null)}
-        onUpdated={loadAppointments}
+        onUpdated={query.reload}
         professionals={professionals}
       />
 
@@ -389,6 +384,7 @@ export default function AppointmentsPage() {
         title="Modificar datos de la cita"
       >
         <form className="form-stack" onSubmit={handleSaveEdit}>
+          {editError ? <p className="field-error" role="alert">{editError}</p> : null}
           <div className="field">
             <label htmlFor="edit-appt-client" className="field-label">
               Cliente
@@ -416,9 +412,9 @@ export default function AppointmentsPage() {
               value={editForm.serviceUuid}
               onChange={(e) => setEditForm((f) => ({ ...f, serviceUuid: e.target.value }))}
             >
-              {services.map((s) => (
+              {services.filter((s) => s.active || s.uuid === editTarget?.serviceUuid).map((s) => (
                 <option key={s.uuid} value={s.uuid}>
-                  {s.name} ({s.durationMinutes} min)
+                  {s.name} ({s.durationMinutes} min){s.active ? '' : ' · inactivo'}
                 </option>
               ))}
             </select>

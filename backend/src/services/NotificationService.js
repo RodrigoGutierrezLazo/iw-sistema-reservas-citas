@@ -60,7 +60,7 @@ export class NotificationService {
       message: `La cita de ${serviceName} (${formattedWhen}) fue actualizada.`,
     };
 
-    await Promise.all(
+    const results = await Promise.allSettled(
       [...recipients].map((recipientUserUuid) =>
         this.notificationRepo.create(tenantId, {
           recipientUserUuid,
@@ -72,6 +72,9 @@ export class NotificationService {
         }),
       ),
     );
+    if (results.some((result) => result.status === 'rejected')) {
+      throw new Error('Uno o más avisos de la cita no pudieron guardarse');
+    }
   }
 
   async listMine(actor) {

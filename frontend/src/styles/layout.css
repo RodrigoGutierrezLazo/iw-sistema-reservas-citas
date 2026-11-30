@@ -198,6 +198,7 @@
 .page-header-copy {
   display: grid;
   gap: var(--space-xs);
+  min-width: 0;
 }
 
 .page-eyebrow {
@@ -221,6 +222,12 @@
 }
 
 /* Dashboard asimétrico (no grillas idénticas) */
+.dashboard-results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-lg);
+}
+
 .kpi-bento {
   display: grid;
   gap: var(--space-md);
@@ -279,6 +286,7 @@
 .chart-card {
   padding: var(--space-lg);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-md);
   min-width: 0;
 }
@@ -446,7 +454,7 @@
   }
 
   .charts-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

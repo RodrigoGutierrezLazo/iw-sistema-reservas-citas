@@ -3,7 +3,7 @@ import { fork, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { after, before, describe, it } from 'node:test';
+import { after, before, describe, it, mock } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
@@ -34,6 +34,7 @@ function assertNoInternalIds(payload) {
 
 describe('Sistema Web de Reservas de Citas - API Integration Suite', () => {
   let app;
+  let container;
 
   before(async () => {
     const { mode, dbName } = await connectDatabase();
@@ -42,6 +43,7 @@ describe('Sistema Web de Reservas de Citas - API Integration Suite', () => {
     await seedDatabase();
     const built = createApp();
     app = built.app;
+    container = built.container;
   });
 
   after(async () => {
@@ -862,5 +864,153 @@ describe('Sistema Web de Reservas de Citas - API Integration Suite', () => {
     const saved = await request(app).get(`/api/v1/professionals/${professionalUuid}`).set('Cookie', admin.cookie).expect(200);
     assert.equal(saved.body.data.absences.length, absence.status === 201 ? 1 : 0);
     assert.equal(await Appointment.countDocuments({ tenantId: admin.organization.uuid, professionalUuid }), appointment.status === 201 ? 1 : 0);
+  });
+
+  it('acota el rango a días de la organización y pagina más de 200 citas sin repetir IDs', async () => {
+    const { admin, clientUuid, serviceUuid, addProfessional } = await schedulingFixture();
+    const professionalUuid = await addProfessional();
+    const date = '2040-03-10';
+    const midnight = parseTenantDateTime(date, '00:00', admin.organization.timezone);
+    const base = {
+      tenantId: admin.organization.uuid, clientUuid, professionalUuid, serviceUuid,
+      agreedDurationMinutes: 15, agreedPrice: 30, createdByUuid: admin.user.uuid,
+    };
+    const at = (minute) => ({
+      ...base, startAt: midnight.add(minute, 'minute').toDate(), endAt: midnight.add(minute + 15, 'minute').toDate(),
+    });
+    const [previous, ...rows] = await Appointment.insertMany([
+      at(-1), ...Array.from({ length: 203 }, (_, index) => at(index)), at(1440),
+    ]);
+    const last = rows.pop();
+    const list = (query) => request(app).get('/api/v1/appointments').set('Cookie', admin.cookie)
+      .query({ from: date, to: date, professionalUuid, limit: 200, ...query });
+    const [first, second] = await Promise.all([list({ page: 1 }).expect(200), list({ page: 2 }).expect(200)]);
+    const ids = [...first.body.data, ...second.body.data].map(({ uuid }) => uuid);
+    assert.equal(first.body.pagination.totalPages, 2);
+    assert.equal(first.body.data.length, 200);
+    assert.equal(second.body.data.length, 3);
+    assert.deepEqual(ids, rows.map(({ uuid }) => uuid));
+    assert.ok(!ids.includes(previous.uuid) && !ids.includes(last.uuid));
+    await list({ from: '2040-03-11' }).expect(422);
+  });
+
+  it('combina búsqueda, IDs, servicio inactivo, estado y fechas sin exponer citas ajenas', async () => {
+    const { admin, clientUuid, addProfessional, at, date } = await schedulingFixture();
+    const professionalUuid = await addProfessional();
+    const { serviceRepo, clientRepo } = container.repositories;
+    const { uuid: tenantId } = admin.organization;
+    const otherClient = await clientRepo.findOne(tenantId, { uuid: { $ne: clientUuid } });
+    const hiddenService = await serviceRepo.create(tenantId, {
+      name: 'Servicio histórico de prueba', durationMinutes: 30, price: 35, active: false,
+    });
+    const unrelatedService = await serviceRepo.create(tenantId, {
+      name: 'Servicio histórico ajeno', durationMinutes: 30, price: 35, active: false,
+    });
+    const base = {
+      tenantId, clientUuid, professionalUuid, serviceUuid: hiddenService.uuid, startAt: at('09:00'),
+      endAt: at('09:30'), agreedDurationMinutes: 30, agreedPrice: 35, createdByUuid: admin.user.uuid,
+    };
+    const [target] = await Appointment.insertMany([
+      { ...base, status: 'confirmada' },
+      { ...base, serviceUuid: unrelatedService.uuid, clientUuid: otherClient.uuid, status: 'confirmada' },
+    ]);
+    const reception = await loginAs('clinica-aurora', 'recepcion@aurora.pe');
+    const list = (overrides) => request(app).get('/api/v1/appointments').set('Cookie', reception.cookie)
+      .query({ professionalUuid, clientUuid, serviceUuid: hiddenService.uuid, search: 'Lucía', status: 'confirmada', from: date, to: date, ...overrides });
+    assert.deepEqual((await list({}).expect(200)).body.data.map(({ uuid }) => uuid), [target.uuid]);
+    assert.deepEqual((await list({ clientUuid: otherClient.uuid }).expect(200)).body.data, []);
+    assert.deepEqual((await list({ status: 'cancelada' }).expect(200)).body.data, []);
+    const customer = await loginAs('clinica-aurora', 'lucia.paredes@correo.pe');
+    const otherTenant = await loginAs('barberia-nordica', 'admin@nordica.pe');
+    for (const session of [reception, customer, otherTenant]) {
+      const response = await request(app).get('/api/v1/appointments/filter-services').set('Cookie', session.cookie).expect(200);
+      assertNoInternalIds(response.body.data);
+      const ids = response.body.data.map(({ uuid }) => uuid);
+      assert.equal(ids.includes(hiddenService.uuid), session !== otherTenant);
+      assert.equal(ids.includes(unrelatedService.uuid), session === reception);
+    }
+    await request(app).get('/api/v1/appointments').set('Cookie', customer.cookie)
+      .query({ clientUuid: otherClient.uuid }).expect(403);
+  });
+
+  it('calcula indicadores por tenant y día local e incluye los días sin actividad', async () => {
+    const { admin, clientUuid, serviceUuid, addProfessional } = await schedulingFixture();
+    const professionalUuid = await addProfessional();
+    const { uuid: tenantId, timezone } = admin.organization;
+    const otherTenant = await loginAs('barberia-nordica', 'admin@nordica.pe');
+    const at = (date, time) => parseTenantDateTime(date, time, timezone).toDate();
+    const daily = (date, time, status, overrides = {}) => {
+      const startAt = at(date, time);
+      return {
+        tenantId, clientUuid, professionalUuid, serviceUuid, status, startAt,
+        endAt: new Date(+startAt + 1800000), agreedDurationMinutes: 30, agreedPrice: 20,
+        createdByUuid: admin.user.uuid, ...overrides,
+      };
+    };
+    await Appointment.insertMany([
+      daily('2040-07-10', '23:30', 'programada'),
+      daily('2040-07-12', '08:00', 'completada'),
+      daily('2040-07-12', '08:30', 'no_asistio'),
+      daily('2040-07-12', '09:00', 'cancelada'),
+      daily('2040-07-13', '00:00', 'programada'),
+      daily('2040-07-11', '09:00', 'programada', { tenantId: otherTenant.organization.uuid }),
+    ]);
+    const summary = (query = {}) => request(app).get('/api/v1/dashboard/summary').set('Cookie', admin.cookie)
+      .query({ from: '2040-07-10', to: '2040-07-12', ...query });
+    const { data } = (await summary().expect(200)).body;
+    assert.equal(data.kpis.scheduledCount, 1);
+    assert.equal(data.kpis.totalAppointments, 4);
+    assert.equal(data.kpis.attendanceRate, 50);
+    assert.equal(data.topServices[0].count, 3);
+    assert.equal(data.frequentClients[0].clientUuid, clientUuid);
+    assert.deepEqual(data.dailySeries.map(({ date, total }) => [date, total]), [
+      ['2040-07-10', 1], ['2040-07-11', 0], ['2040-07-12', 3],
+    ]);
+    const empty = (await summary({ from: '2040-07-11', to: '2040-07-11' }).expect(200)).body.data;
+    assert.equal(empty.kpis.attendanceRate, null);
+    assert.equal(empty.dailySeries[0].total, 0);
+    await summary({ from: '2040-07-13' }).expect(422);
+    await summary({ to: '2041-07-11' }).expect(422);
+  });
+
+  it('conserva la reserva ante un fallo parcial de avisos sin duplicarlos al reintentar', async () => {
+    const { admin, clientUuid, serviceUuid, at } = await schedulingFixture();
+    const professional = await loginAs('clinica-aurora', 'dra.mendoza@aurora.pe');
+    const customer = await loginAs('clinica-aurora', 'lucia.paredes@correo.pe');
+    const { appointmentRepo, notificationRepo, professionalRepo } = container.repositories;
+    const professionalUuid = professional.user.professionalUuid;
+    const { uuid: tenantId } = admin.organization;
+    const dayOfWeek = dayjs(at('15:00')).tz(admin.organization.timezone).day() || 7;
+    await professionalRepo.updateByUuid(tenantId, professionalUuid, {
+      schedules: [{ dayOfWeek, startTime: '09:00', endTime: '18:00', enabled: true }],
+    });
+    const originalCreate = notificationRepo.create.bind(notificationRepo);
+    const fault = mock.method(notificationRepo, 'create', async (tenant, payload) => {
+      if (payload.recipientUserUuid === customer.user.uuid) throw new Error('Falla de persistencia simulada');
+      return originalCreate(tenant, payload);
+    });
+    const warning = mock.method(console, 'warn', () => {});
+    const key = crypto.randomUUID();
+    const save = () => request(app).post('/api/v1/appointments').set('Cookie', admin.cookie).set('Idempotency-Key', key)
+      .send({ clientUuid, serviceUuid, professionalUuid, startAt: at('15:00') }).expect(201);
+    try {
+      const first = (await save()).body.data;
+      const retry = (await save()).body.data;
+      assert.equal(first.uuid, retry.uuid);
+      assert.equal(await appointmentRepo.count(tenantId, { idempotencyKey: key }), 1);
+      assert.equal(await notificationRepo.count(tenantId, { appointmentUuid: first.uuid, eventType: 'created' }), 1);
+      assert.equal(fault.mock.callCount(), 2);
+      assert.equal(warning.mock.callCount(), 1);
+      const reschedule = () => request(app).patch(`/api/v1/appointments/${first.uuid}/reschedule`).set('Cookie', admin.cookie)
+        .send({ startAt: at('16:00') }).expect(200);
+      await reschedule();
+      await reschedule();
+      assert.equal(await notificationRepo.count(tenantId, { appointmentUuid: first.uuid, eventType: 'rescheduled' }), 1);
+      assert.equal(fault.mock.callCount(), 4);
+      assert.equal(warning.mock.callCount(), 2);
+    } finally {
+      warning.mock.restore();
+      fault.mock.restore();
+    }
   });
 });

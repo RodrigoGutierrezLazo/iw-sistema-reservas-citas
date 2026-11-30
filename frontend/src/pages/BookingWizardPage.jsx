@@ -1,9 +1,11 @@
 import { CalendarCheck2, Clock, Sparkles } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { QueryError } from '../components/ui/QueryError.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
-import { api } from '../services/api.js';
-import { notifyError, notifySuccess } from '../utils/alerts.js';
+import { useLatestQuery } from '../hooks/useLatestQuery.js';
+import { api, getIdempotentAttempt } from '../services/api.js';
+import { notifySuccess } from '../utils/alerts.js';
 import { dayjs, formatCurrency } from '../utils/formatters.js';
 
 export default function BookingWizardPage() {
@@ -16,75 +18,50 @@ export default function BookingWizardPage() {
   const stepHeadingRef = useRef(null);
   const [step, setStep] = useState(1);
 
-  const [services, setServices] = useState([]);
-  const [professionals, setProfessionals] = useState([]);
-  const [clients, setClients] = useState([]);
-
   const [selectedServiceUuid, setSelectedServiceUuid] = useState('');
   const [selectedProfUuid, setSelectedProfUuid] = useState('');
   const [selectedClientUuid, setSelectedClientUuid] = useState('');
   const [date, setDate] = useState(() => dayjs().tz(tz).add(1, 'day').format('YYYY-MM-DD'));
-  const [slots, setSlots] = useState([]);
   const [selectedSlot, setSelectedSlot] = useState(null);
   const [notes, setNotes] = useState('');
-  const [loadingSlots, setLoadingSlots] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [saveError, setSaveError] = useState('');
+  const bookingAttempt = useRef(null);
 
   useEffect(() => {
     document.title = `Reservar Cita | ${organization?.name || 'AgendaSaaS'}`;
   }, [organization]);
 
-  useEffect(() => {
-    const reqs = [api.get('/services'), api.get('/professionals')];
-    if (isStaffBooking) reqs.push(api.get('/clients?limit=150'));
-
-    Promise.all(reqs)
-      .then(([srvRes, profRes, cliRes]) => {
-        const srvs = srvRes.data || [];
-        const profs = profRes.data || [];
-        setServices(srvs);
-        setProfessionals(profs);
-        if (srvs.length) setSelectedServiceUuid(srvs[0].uuid);
-        if (profs.length) setSelectedProfUuid(profs[0].uuid);
-        if (cliRes) {
-          const clis = cliRes.data || [];
-          setClients(clis);
-          if (clis.length) setSelectedClientUuid(clis[0].uuid);
-        }
-      })
-      .catch((err) => notifyError(err.message));
+  const loadCatalog = useCallback(async (signal) => {
+    const [services, professionals, clients] = await Promise.all([
+      api.get('/services', { signal }),
+      api.get('/professionals', { signal }),
+      isStaffBooking ? api.get('/clients?limit=150', { signal }) : null,
+    ]);
+    return { services: services.data, professionals: professionals.data, clients: clients?.data || [] };
   }, [isStaffBooking]);
+  const catalog = useLatestQuery(loadCatalog);
+  const { services = [], professionals = [], clients = [] } = catalog.data || {};
+  const firstService = services[0]?.uuid;
+  const firstProfessional = professionals[0]?.uuid;
+  const firstClient = clients[0]?.uuid;
 
   useEffect(() => {
-    if (step !== 2) return;
-    setSlots([]);
-    setSelectedSlot(null);
-    if (!selectedProfUuid || !selectedServiceUuid || !date) {
-      setLoadingSlots(false);
-      return;
-    }
-    let current = true;
-    setLoadingSlots(true);
-    api
-      .get(
-        `/availability?professionalUuid=${encodeURIComponent(selectedProfUuid)}&date=${encodeURIComponent(
-          date,
-        )}&serviceUuid=${encodeURIComponent(selectedServiceUuid)}`,
-      )
-      .then((res) => {
-        if (current) setSlots(res.data.slots || []);
-      })
-      .catch((err) => {
-        if (current) notifyError(err.message);
-      })
-      .finally(() => {
-        if (current) setLoadingSlots(false);
-      });
-    return () => { current = false; };
-  }, [step, selectedProfUuid, selectedServiceUuid, date]);
+    setSelectedServiceUuid((current) => current || firstService || '');
+    setSelectedProfUuid((current) => current || firstProfessional || '');
+    setSelectedClientUuid((current) => current || firstClient || '');
+  }, [firstService, firstProfessional, firstClient]);
+
+  const loadSlots = useCallback(async (signal) => {
+    const params = new URLSearchParams({ professionalUuid: selectedProfUuid, serviceUuid: selectedServiceUuid, date });
+    const response = await api.get(`/availability?${params}`, { signal });
+    return response.data.slots;
+  }, [selectedProfUuid, selectedServiceUuid, date]);
+  const availability = useLatestQuery(step === 2 && selectedProfUuid && selectedServiceUuid && date ? loadSlots : null);
+  const slots = availability.data || [];
 
   const goToStep = (nextStep) => {
+    setSaveError('');
     setStep(nextStep);
     setTimeout(() => stepHeadingRef.current?.focus(), 0);
   };
@@ -95,27 +72,25 @@ export default function BookingWizardPage() {
 
   const handleConfirm = async (e) => {
     e.preventDefault();
-    if (!selectedSlot) return;
+    if (!selectedSlot || submitting) return;
 
     setSubmitting(true);
+    setSaveError('');
     try {
-      await api.post(
-        '/appointments',
-        {
-          ...(isStaffBooking ? { clientUuid: selectedClientUuid } : {}),
-          professionalUuid: selectedProfUuid,
-          serviceUuid: selectedServiceUuid,
-          startAt: selectedSlot.startAt,
-          notes,
-        },
-        { idempotencyKey },
-      );
-      setIdempotencyKey(crypto.randomUUID());
-      notifySuccess('¡Cita reservada con éxito! Se generó la notificación correspondiente.');
+      const payload = {
+        ...(isStaffBooking ? { clientUuid: selectedClientUuid } : {}),
+        professionalUuid: selectedProfUuid,
+        serviceUuid: selectedServiceUuid,
+        startAt: selectedSlot.startAt,
+        notes,
+      };
+      bookingAttempt.current = getIdempotentAttempt(bookingAttempt.current, payload);
+      await api.post('/appointments', payload, { idempotencyKey: bookingAttempt.current.key });
+      notifySuccess('¡Cita reservada con éxito!');
       await refreshMe();
-      navigate('/citas');
+      navigate(hasPermission('appointments:read:all') || hasPermission('appointments:read:own') ? '/citas' : '/');
     } catch (err) {
-      notifyError(err.message || 'No se pudo completar la reserva');
+      setSaveError(err.message || 'No se pudo completar la reserva');
     } finally {
       setSubmitting(false);
     }
@@ -153,7 +128,9 @@ export default function BookingWizardPage() {
         </ol>
       </nav>
 
-      {step === 1 ? (
+      {catalog.loading ? <p role="status">Cargando opciones de reserva…</p> : null}
+      {catalog.error ? <QueryError message={catalog.error} onRetry={catalog.reload} /> : null}
+      {step === 1 && catalog.data ? (
         <section className="surface-panel" style={{ padding: 'var(--space-lg)', display: 'grid', gap: 'var(--space-lg)' }}>
           <h2 ref={stepHeadingRef} tabIndex={-1}>
             Selecciona el servicio {isStaffBooking ? 'y el cliente' : 'que necesitas'}
@@ -179,11 +156,11 @@ export default function BookingWizardPage() {
             </div>
           ) : null}
 
-          <fieldset style={{ border: 0, padding: 0, margin: 0, display: 'grid', gap: 'var(--space-sm)' }}>
+          <fieldset style={{ border: 0, padding: 0, margin: 0, minWidth: 0, display: 'grid', gap: 'var(--space-sm)' }}>
             <legend className="field-label" style={{ marginBottom: 'var(--space-xs)' }}>
               Catálogo de servicios disponibles
             </legend>
-            <div style={{ display: 'grid', gap: 'var(--space-sm)', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
+            <div style={{ display: 'grid', gap: 'var(--space-sm)', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))' }}>
               {services.map((srv) => {
                 const checked = srv.uuid === selectedServiceUuid;
                 return (
@@ -229,7 +206,7 @@ export default function BookingWizardPage() {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!selectedServiceUuid || (isStaffBooking && !selectedClientUuid)}
+              disabled={!selectedService || !selectedProf || (isStaffBooking && !selectedClient)}
               onClick={() => goToStep(2)}
             >
               Elegir horario disponible
@@ -282,8 +259,10 @@ export default function BookingWizardPage() {
             <span className="field-label">
               Horarios disponibles para {selectedService?.name} ({selectedService?.durationMinutes} min)
             </span>
-            {loadingSlots ? (
-              <p style={{ color: 'var(--ink-muted)', fontSize: 'var(--text-sm)' }}>Consultando agenda en vivo...</p>
+            {availability.loading ? (
+              <p role="status" style={{ color: 'var(--ink-muted)', fontSize: 'var(--text-sm)' }}>Consultando agenda en vivo…</p>
+            ) : availability.error ? (
+              <QueryError message={availability.error} onRetry={availability.reload} />
             ) : slots.length === 0 ? (
               <p style={{ color: 'var(--danger-ink)', fontSize: 'var(--text-sm)' }}>
                 No hay turnos libres para esa fecha o profesional. Selecciona otra fecha.
@@ -305,14 +284,14 @@ export default function BookingWizardPage() {
             )}
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 'var(--space-sm)' }}>
+          <div className="page-actions" style={{ justifyContent: 'space-between' }}>
             <button type="button" className="btn btn-secondary" onClick={() => goToStep(1)}>
               Paso anterior
             </button>
             <button
               type="button"
               className="btn btn-primary"
-              disabled={loadingSlots || !selectedSlot}
+              disabled={!slots.some((slot) => slot.startAt === selectedSlot?.startAt)}
               onClick={() => goToStep(3)}
             >
               Revisar y confirmar
@@ -321,7 +300,7 @@ export default function BookingWizardPage() {
         </section>
       ) : null}
 
-      {step === 3 ? (
+      {step === 3 && catalog.data ? (
         <form
           className="surface-panel form-stack"
           style={{ padding: 'var(--space-lg)' }}
@@ -341,7 +320,7 @@ export default function BookingWizardPage() {
               padding: 'var(--space-md)',
               display: 'grid',
               gap: 'var(--space-sm)',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(200px, 100%), 1fr))',
             }}
           >
             <div>
@@ -385,8 +364,9 @@ export default function BookingWizardPage() {
             />
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 'var(--space-sm)' }}>
-            <button type="button" className="btn btn-secondary" onClick={() => goToStep(2)}>
+          {saveError ? <p className="field-error" role="alert">{saveError}</p> : null}
+          <div className="page-actions" style={{ justifyContent: 'space-between' }}>
+            <button type="button" className="btn btn-secondary" onClick={() => goToStep(2)} disabled={submitting}>
               Cambiar horario
             </button>
             <button type="submit" className="btn btn-primary" disabled={submitting}>

@@ -1,5 +1,6 @@
 import { dayjs, toTenantTime } from '../utils/date.js';
-import { validateYmdDateString } from '../validators/domainValidators.js';
+import { AppError } from '../utils/AppError.js';
+import { validateDateRange } from '../validators/domainValidators.js';
 
 export class DashboardService {
   constructor({
@@ -25,8 +26,10 @@ export class DashboardService {
     const defaultFrom = toTenantTime(new Date(), tz).subtract(29, 'day').format('YYYY-MM-DD');
     const defaultTo = toTenantTime(new Date(), tz).add(30, 'day').format('YYYY-MM-DD');
 
-    const fromYmd = from ? validateYmdDateString(from, 'from') : defaultFrom;
-    const toYmd = to ? validateYmdDateString(to, 'to') : defaultTo;
+    const { from: fromYmd, to: toYmd } = validateDateRange({ from: from || defaultFrom, to: to || defaultTo });
+    const firstDay = dayjs.utc(fromYmd);
+    const days = dayjs.utc(toYmd).diff(firstDay, 'day') + 1;
+    if (days > 366) throw AppError.unprocessable('El período del panel puede abarcar hasta 366 días', { field: 'to' });
 
     const rangeStart = dayjs.tz(fromYmd, 'YYYY-MM-DD', tz).startOf('day').toDate();
     const rangeEnd = dayjs.tz(toYmd, 'YYYY-MM-DD', tz).endOf('day').toDate();
@@ -37,7 +40,7 @@ export class DashboardService {
       statusBuckets,
       topServicesAgg,
       topClientsAgg,
-      allAppointmentsInRange,
+      dailyBuckets,
       servicesList,
       clientsList,
     ] = await Promise.all([
@@ -73,10 +76,18 @@ export class DashboardService {
         },
         { $sort: { completedCount: -1 } },
       ]),
-      this.appointmentRepo.findMany(actor.tenantId, dateMatch, {
-        select: '-_id startAt status agreedPrice',
-        sort: { startAt: 1 },
-      }),
+      this.appointmentRepo.aggregate(actor.tenantId, [
+        { $match: dateMatch },
+        {
+          $group: {
+            _id: { $dateToString: { date: '$startAt', format: '%Y-%m-%d', timezone: tz } },
+            total: { $sum: 1 },
+            completed: { $sum: { $cond: [{ $eq: ['$status', 'completada'] }, 1, 0] } },
+            scheduled: { $sum: { $cond: [{ $in: ['$status', ['programada', 'confirmada']] }, 1, 0] } },
+            cancelled: { $sum: { $cond: [{ $eq: ['$status', 'cancelada'] }, 1, 0] } },
+          },
+        },
+      ]),
       this.serviceRepo.findMany(actor.tenantId, {}, { select: '-_id uuid name category' }),
       this.clientRepo.findMany(actor.tenantId, {}, { select: '-_id uuid name email phone' }),
     ]);
@@ -108,7 +119,7 @@ export class DashboardService {
     const attendanceRate =
       attendedDenominator > 0
         ? Math.round((statusCounts.completada / attendedDenominator) * 1000) / 10
-        : 100;
+        : null;
 
     const servicesByUuid = new Map(servicesList.map((s) => [s.uuid, s]));
     const clientsByUuid = new Map(clientsList.map((c) => [c.uuid, c]));
@@ -147,18 +158,11 @@ export class DashboardService {
       )
       .slice(0, 8);
 
-    const dailyMap = new Map();
-    for (const appt of allAppointmentsInRange) {
-      const dateKey = toTenantTime(appt.startAt, tz).format('YYYY-MM-DD');
-      if (!dailyMap.has(dateKey)) {
-        dailyMap.set(dateKey, { date: dateKey, total: 0, completed: 0, scheduled: 0, cancelled: 0 });
-      }
-      const entry = dailyMap.get(dateKey);
-      entry.total += 1;
-      if (appt.status === 'completada') entry.completed += 1;
-      else if (appt.status === 'cancelada') entry.cancelled += 1;
-      else if (appt.status === 'programada' || appt.status === 'confirmada') entry.scheduled += 1;
-    }
+    const dailyMap = new Map(dailyBuckets.map(({ _id, ...counts }) => [_id, counts]));
+    const dailySeries = Array.from({ length: days }, (_, index) => {
+      const date = firstDay.add(index, 'day').format('YYYY-MM-DD');
+      return { date, total: 0, completed: 0, scheduled: 0, cancelled: 0, ...dailyMap.get(date) };
+    });
 
     return {
       range: { from: fromYmd, to: toYmd, timezone: tz },
@@ -177,7 +181,7 @@ export class DashboardService {
       statusBreakdown: statusCounts,
       topServices,
       frequentClients,
-      dailySeries: [...dailyMap.values()],
+      dailySeries,
     };
   }
 }

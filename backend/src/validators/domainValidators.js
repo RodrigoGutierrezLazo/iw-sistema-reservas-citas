@@ -6,6 +6,15 @@ export function cleanString(val) {
   return typeof val === 'string' ? val.trim() : '';
 }
 
+export function validateDateRange({ from, to }) {
+  const start = from == null || from === '' ? null : validateYmdDateString(from, 'from');
+  const end = to == null || to === '' ? null : validateYmdDateString(to, 'to');
+  if (start && end && start > end) {
+    throw AppError.unprocessable('La fecha Desde debe ser anterior o igual a la fecha Hasta', { field: 'to' });
+  }
+  return { from: start, to: end };
+}
+
 export function assertUuid(val, fieldName = 'uuid') {
   const str = cleanString(val);
   if (!validator.isUUID(str, 4)) {

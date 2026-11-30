@@ -8,7 +8,7 @@ import {
   assertUuid,
   cleanString,
   validateIsoDateString,
-  validateYmdDateString,
+  validateDateRange,
 } from '../validators/domainValidators.js';
 
 const ALLOWED_TRANSITIONS = {
@@ -72,6 +72,18 @@ export class AppointmentService {
     return dto;
   }
 
+  async notifySavedAppointment(tenantId, appointment, eventType, timezone) {
+    try {
+      const org = timezone ? null : await this.organizationRepo.findByUuid(tenantId);
+      await this.notificationService.notifyAppointmentEvent(
+        tenantId, appointment, eventType, timezone || org?.timezone || 'America/Lima',
+      );
+    } catch {
+      // El aviso se intenta después de guardar la cita y puede fallar de forma independiente.
+      console.warn('[appointment-notification] Aviso sin confirmar', { appointmentUuid: appointment.uuid, eventType });
+    }
+  }
+
   async assertBookableInterval(tenantId, professional, startDate, endDate, timezone, excludeUuid) {
     if (startDate.getTime() <= Date.now()) {
       throw AppError.unprocessable('No es posible programar ni mover citas a una fecha u hora pasada', {
@@ -118,34 +130,42 @@ export class AppointmentService {
     );
   }
 
-  async list(actor, query = {}) {
+  async getReadScope(actor) {
     const canReadAll = await this.authorizationPolicy.hasPermission(actor, 'appointments:read:all');
     const canReadOwn = await this.authorizationPolicy.hasPermission(actor, 'appointments:read:own');
     if (!canReadAll && !canReadOwn) {
       throw AppError.forbidden('No tienes permiso para consultar citas');
     }
 
-    const org = await this.organizationRepo.findByUuid(actor.tenantId);
-    const tz = org?.timezone || 'America/Lima';
+    if (canReadAll) return { canReadAll, filter: {} };
+    if (actor.role === 'profesional') return { canReadAll, filter: { professionalUuid: actor.professionalUuid || { $in: [] } } };
+    if (actor.role === 'cliente') return { canReadAll, filter: { clientUuid: actor.clientUuid || { $in: [] } } };
+    throw AppError.forbidden('Alcance insuficiente para listar citas');
+  }
 
-    const filter = {};
-    if (!canReadAll) {
-      if (actor.role === 'profesional') {
-        if (!actor.professionalUuid) return { items: [], pagination: { page: 1, limit: 20, total: 0, totalPages: 1 } };
-        filter.professionalUuid = actor.professionalUuid;
-      } else if (actor.role === 'cliente') {
-        if (!actor.clientUuid) return { items: [], pagination: { page: 1, limit: 20, total: 0, totalPages: 1 } };
-        filter.clientUuid = actor.clientUuid;
-      } else {
-        throw AppError.forbidden('Alcance insuficiente para listar citas');
-      }
-    }
+  async getFilterServices(actor) {
+    const { filter } = await this.getReadScope(actor);
+    const [serviceUuids, canReadCatalog] = await Promise.all([
+      this.appointmentRepo.distinctServiceUuids(actor.tenantId, filter),
+      this.authorizationPolicy.hasPermission(actor, 'services:read'),
+    ]);
+    const referenced = { uuid: { $in: serviceUuids } };
+    const serviceFilter = canReadCatalog ? { $or: [{ active: true }, referenced] } : referenced;
+    const services = await this.serviceRepo.findMany(actor.tenantId, serviceFilter, {
+      select: '-_id uuid name active durationMinutes',
+      sort: { name: 1, uuid: 1 },
+    });
+    return services;
+  }
 
-    if (query.professionalUuid && canReadAll) {
-      filter.professionalUuid = assertUuid(query.professionalUuid, 'professionalUuid');
-    }
-    if (query.clientUuid && canReadAll) {
-      filter.clientUuid = assertUuid(query.clientUuid, 'clientUuid');
+  async list(actor, query = {}) {
+    const { canReadAll, filter } = await this.getReadScope(actor);
+    const { from, to } = validateDateRange(query);
+
+    for (const field of ['professionalUuid', 'clientUuid']) {
+      if (!query[field]) continue;
+      if (!canReadAll) throw AppError.forbidden('No tienes permiso para filtrar por cliente o profesional');
+      filter[field] = assertUuid(query[field], field);
     }
     if (query.serviceUuid) {
       filter.serviceUuid = assertUuid(query.serviceUuid, 'serviceUuid');
@@ -158,20 +178,17 @@ export class AppointmentService {
       filter.status = status;
     }
 
-    if (query.from || query.to) {
+    if (from || to) {
+      const org = await this.organizationRepo.findByUuid(actor.tenantId);
+      const tz = org?.timezone || 'America/Lima';
       filter.startAt = {};
-      if (query.from) {
-        const ymdFrom = validateYmdDateString(query.from, 'from');
-        filter.startAt.$gte = dayjs.tz(ymdFrom, 'YYYY-MM-DD', tz).startOf('day').toDate();
-      }
-      if (query.to) {
-        const ymdTo = validateYmdDateString(query.to, 'to');
-        filter.startAt.$lte = dayjs.tz(ymdTo, 'YYYY-MM-DD', tz).endOf('day').toDate();
-      }
+      if (from) filter.startAt.$gte = dayjs.tz(from, 'YYYY-MM-DD', tz).startOf('day').toDate();
+      if (to) filter.startAt.$lte = dayjs.tz(to, 'YYYY-MM-DD', tz).endOf('day').toDate();
     }
 
     const search = cleanString(query.search);
-    if (search && canReadAll) {
+    if (search) {
+      if (!canReadAll) throw AppError.forbidden('No tienes permiso para buscar fichas de clientes');
       const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const regex = new RegExp(escaped, 'i');
       const matchingClients = await this.clientRepo.findMany(
@@ -180,7 +197,7 @@ export class AppointmentService {
         { select: '-_id uuid' },
       );
       const uuids = matchingClients.map((c) => c.uuid);
-      filter.clientUuid = uuids.length ? { $in: uuids } : '__no_match__';
+      filter.clientUuid = { $in: filter.clientUuid ? uuids.filter((uuid) => uuid === filter.clientUuid) : uuids };
     }
 
     const page = Number(query.page) || 1;
@@ -189,7 +206,7 @@ export class AppointmentService {
     const result = await this.appointmentRepo.findPaginated(actor.tenantId, filter, {
       page,
       limit,
-      sort: { startAt: 1 },
+      sort: { startAt: 1, uuid: 1 },
     });
 
     const hydrated = await this.hydrateMany(actor.tenantId, result.items);
@@ -318,7 +335,7 @@ export class AppointmentService {
     });
 
     const dto = await this.hydrateOne(actor.tenantId, appointment);
-    if (created) await this.notificationService.notifyAppointmentEvent(actor.tenantId, dto, 'created', timezone);
+    if (created) await this.notifySavedAppointment(actor.tenantId, dto, 'created', timezone);
     return dto;
   }
 
@@ -397,9 +414,11 @@ export class AppointmentService {
     const cleanUuid = assertUuid(uuid, 'appointmentUuid');
     const requestedProfessionalUuid = payload.professionalUuid ? assertUuid(payload.professionalUuid, 'professionalUuid') : null;
     const newStart = validateIsoDateString(payload.startAt, 'startAt');
-    const { appointment, timezone } = await this.withLockedAppointment(actor.tenantId, cleanUuid, async (existing) => {
+    const { appointment, timezone, changedSchedule } = await this.withLockedAppointment(actor.tenantId, cleanUuid, async (existing) => {
       await this.assertCanReschedule(actor, existing);
       const targetProfessionalUuid = requestedProfessionalUuid || existing.professionalUuid;
+      const notes = payload.notes === undefined ? existing.notes : cleanString(payload.notes);
+      const changedSchedule = targetProfessionalUuid !== existing.professionalUuid || newStart.getTime() !== existing.startAt.getTime();
       const [org, professional] = await Promise.all([
         this.organizationRepo.findByUuid(actor.tenantId),
         this.professionalRepo.findByUuid(actor.tenantId, targetProfessionalUuid),
@@ -410,17 +429,18 @@ export class AppointmentService {
       const timezone = org.timezone || 'America/Lima';
       const newEnd = dayjs(newStart).add(existing.agreedDurationMinutes, 'minute').toDate();
       await this.assertBookableInterval(actor.tenantId, professional, newStart, newEnd, timezone, cleanUuid);
+      if (!changedSchedule && notes === existing.notes) return { appointment: existing, changedSchedule };
       const appointment = await this.appointmentRepo.updateByUuid(actor.tenantId, cleanUuid, {
         professionalUuid: targetProfessionalUuid,
         startAt: newStart,
         endAt: newEnd,
-        ...(payload.notes !== undefined ? { notes: cleanString(payload.notes) } : {}),
+        notes,
       });
-      return { appointment, timezone };
+      return { appointment, timezone, changedSchedule };
     }, requestedProfessionalUuid);
 
     const dto = await this.hydrateOne(actor.tenantId, appointment);
-    await this.notificationService.notifyAppointmentEvent(actor.tenantId, dto, 'rescheduled', timezone);
+    if (changedSchedule) await this.notifySavedAppointment(actor.tenantId, dto, 'rescheduled', timezone);
     return dto;
   }
 
@@ -490,19 +510,13 @@ export class AppointmentService {
 
     const dto = await this.hydrateOne(actor.tenantId, appointment);
     if (!changed) return dto;
-    const org = await this.organizationRepo.findByUuid(actor.tenantId);
     const eventMap = {
       confirmada: 'confirmed',
       cancelada: 'cancelled',
       completada: 'completed',
       no_asistio: 'no_show',
     };
-    await this.notificationService.notifyAppointmentEvent(
-      actor.tenantId,
-      dto,
-      eventMap[targetStatus],
-      org?.timezone || 'America/Lima',
-    );
+    await this.notifySavedAppointment(actor.tenantId, dto, eventMap[targetStatus]);
     return dto;
   }
 

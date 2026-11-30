@@ -94,6 +94,11 @@ export function createApiRouter(container) {
     appointmentController.list,
   );
   router.get(
+    '/appointments/filter-services',
+    can('appointments:read:all', 'appointments:read:own'),
+    appointmentController.listFilterServices,
+  );
+  router.get(
     '/appointments/:uuid',
     can('appointments:read:all', 'appointments:read:own'),
     appointmentController.getByUuid,

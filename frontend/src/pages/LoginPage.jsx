@@ -1,6 +1,7 @@
 import { Building2, CalendarDays, Eye, EyeOff, Lock, ShieldCheck, Sparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { QueryError } from '../components/ui/QueryError.jsx';
 import validator from 'validator';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useFormValidation } from '../hooks/useFormValidation.js';
@@ -8,14 +9,8 @@ import { api } from '../services/api.js';
 import { notifyError, notifySuccess } from '../utils/alerts.js';
 import { ROLE_LABELS } from '../utils/formatters.js';
 
-function getLandingRoute(role, permissions = []) {
-  if (permissions.includes('dashboard:read')) return '/dashboard';
-  if (role === 'cliente') return '/reservar';
-  return '/agenda';
-}
-
 export default function LoginPage() {
-  const { login, authenticated, user, permissions } = useAuth();
+  const { login, authenticated, expired, sessionError, refreshMe } = useAuth();
   const navigate = useNavigate();
   const formRef = useRef(null);
   const { liveError, validateAndFocus } = useFormValidation(formRef);
@@ -31,10 +26,8 @@ export default function LoginPage() {
 
   useEffect(() => {
     document.title = 'Iniciar sesión | AgendaSaaS';
-    if (authenticated && user) {
-      navigate(getLandingRoute(user.role, permissions), { replace: true });
-    }
-  }, [authenticated, user, permissions, navigate]);
+    if (authenticated) navigate('/', { replace: true });
+  }, [authenticated, navigate]);
 
   useEffect(() => {
     api
@@ -67,7 +60,6 @@ export default function LoginPage() {
         password,
       });
       notifySuccess(`Bienvenido a ${data.organization.name}`);
-      navigate(getLandingRoute(data.user.role, data.permissions), { replace: true });
     } catch (err) {
       setServerError(err.message || 'No se pudo iniciar sesión');
       notifyError(err.message || 'Credenciales incorrectas');
@@ -178,6 +170,8 @@ export default function LoginPage() {
             </p>
           </div>
 
+          {sessionError ? <QueryError message={sessionError} onRetry={refreshMe} /> : null}
+          {expired ? <p role="status">Tu sesión terminó. Vuelve a iniciar sesión.</p> : null}
           <form ref={formRef} className="form-stack" onSubmit={handleSubmit} noValidate>
             <div className="field">
               <label htmlFor="login-org" className="field-label">

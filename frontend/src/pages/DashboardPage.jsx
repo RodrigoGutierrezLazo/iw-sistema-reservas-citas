@@ -14,12 +14,14 @@ import { CalendarClock, CheckCircle2, Download, TrendingUp, Users } from 'lucide
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bar, Doughnut, Line } from 'react-chartjs-2';
 import { EmptyState } from '../components/ui/EmptyState.jsx';
+import { QueryError } from '../components/ui/QueryError.jsx';
 import { ResponsiveTable } from '../components/ui/ResponsiveTable.jsx';
 import { PageSkeleton } from '../components/ui/Skeleton.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useTheme } from '../context/ThemeContext.jsx';
+import { useLatestQuery } from '../hooks/useLatestQuery.js';
 import { api } from '../services/api.js';
-import { notifyError, notifySuccess } from '../utils/alerts.js';
+import { notifySuccess } from '../utils/alerts.js';
 import { dayjs, formatCurrency } from '../utils/formatters.js';
 
 ChartJS.register(
@@ -35,38 +37,49 @@ ChartJS.register(
 );
 
 export default function DashboardPage() {
-  const { organization } = useAuth();
+  const { organization, refreshMe } = useAuth();
   const { theme } = useTheme();
   const tz = organization?.timezone || 'America/Lima';
 
   const [from, setFrom] = useState(() => dayjs().tz(tz).subtract(29, 'day').format('YYYY-MM-DD'));
   const [to, setTo] = useState(() => dayjs().tz(tz).add(30, 'day').format('YYYY-MM-DD'));
-  const [summary, setSummary] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [range, setRange] = useState({ from, to });
+  const invalidRange = !from || !to || from > to
+    ? 'Selecciona un período válido. Desde debe ser anterior o igual a Hasta.'
+    : dayjs.utc(to).diff(dayjs.utc(from), 'day') >= 366 ? 'El período del panel puede abarcar hasta 366 días.' : '';
 
   useEffect(() => {
     document.title = `Panel Analítico | ${organization?.name || 'AgendaSaaS'}`;
   }, [organization]);
 
-  const loadSummary = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await api.get(`/dashboard/summary?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
-      setSummary(res.data);
-    } catch (err) {
-      notifyError(err.message || 'No se pudieron cargar los indicadores');
-    } finally {
-      setLoading(false);
-    }
-  }, [from, to]);
+  const loadSummary = useCallback(async (signal) => {
+    const params = new URLSearchParams(range);
+    const res = await api.get(`/dashboard/summary?${params}`, { signal });
+    return res.data;
+  }, [range]);
+  const { data: summary, loading, error, reload } = useLatestQuery(loadSummary);
 
   useEffect(() => {
-    loadSummary();
-  }, [loadSummary]);
+    const refreshSummary = async () => {
+      if (await refreshMe()) reload();
+    };
+    window.addEventListener('focus', refreshSummary);
+    return () => window.removeEventListener('focus', refreshSummary);
+  }, [refreshMe, reload]);
 
   const applyPreset = (daysBack, daysForward = 0) => {
-    setFrom(dayjs().tz(tz).subtract(daysBack, 'day').format('YYYY-MM-DD'));
-    setTo(dayjs().tz(tz).add(daysForward, 'day').format('YYYY-MM-DD'));
+    const today = dayjs().tz(tz);
+    const next = { from: today.subtract(daysBack, 'day').format('YYYY-MM-DD'), to: today.add(daysForward, 'day').format('YYYY-MM-DD') };
+    setFrom(next.from);
+    setTo(next.to);
+    setRange(next);
+  };
+
+  const applyRange = (event) => {
+    event.preventDefault();
+    if (invalidRange) return;
+    if (from === range.from && to === range.to) reload();
+    else setRange({ from, to });
   };
 
   const exportCsv = () => {
@@ -82,7 +95,7 @@ export default function DashboardPage() {
       ['Citas completadas', summary.kpis.completedCount],
       ['Citas canceladas', summary.kpis.cancelledCount],
       ['Inasistencias', summary.kpis.noShowCount],
-      ['Tasa de asistencia (%)', summary.kpis.attendanceRate],
+      ['Tasa de asistencia (%)', summary.kpis.attendanceRate ?? 'No aplica'],
       ['Ingresos completados', summary.kpis.realizedRevenue],
       [],
       ['Servicios más solicitados', 'Reservas', 'Ingresos'],
@@ -114,7 +127,7 @@ export default function DashboardPage() {
       labels: list.map((s) => s.name),
       datasets: [
         {
-          label: 'Reservas activas y completadas',
+          label: 'Reservas no canceladas',
           data: list.map((s) => s.count),
           backgroundColor: theme === 'dark' ? '#38bdf8' : '#0f6a77',
           borderRadius: 6,
@@ -169,10 +182,6 @@ export default function DashboardPage() {
     };
   }, [summary, theme]);
 
-  if (loading && !summary) {
-    return <PageSkeleton />;
-  }
-
   const currency = summary?.currency || organization?.currency || 'PEN';
   const kpis = summary?.kpis || {};
 
@@ -183,8 +192,7 @@ export default function DashboardPage() {
           <span className="page-eyebrow">Analítica operativa · {organization?.name}</span>
           <h1>Panel de Control</h1>
           <p className="page-subtitle">
-            Indicadores reconciliados en tiempo real exclusivamente para tu organización ({summary?.range?.from} →{' '}
-            {summary?.range?.to}).
+            Indicadores de tu organización del {range.from} al {range.to} ({tz}).
           </p>
         </div>
 
@@ -198,14 +206,14 @@ export default function DashboardPage() {
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => applyPreset(29, 30)}>
             60 días
           </button>
-          <button type="button" className="btn btn-primary btn-sm" onClick={exportCsv}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={exportCsv} disabled={!summary}>
             <Download size={15} aria-hidden="true" />
             Exportar CSV
           </button>
         </div>
       </header>
 
-      <section className="surface-panel filter-bar" aria-label="Filtro por rango de fechas">
+      <form className="surface-panel filter-bar" aria-label="Filtro por rango de fechas" onSubmit={applyRange}>
         <div className="field">
           <label htmlFor="dash-from" className="field-label">
             Desde
@@ -215,6 +223,8 @@ export default function DashboardPage() {
             type="date"
             className="field-control"
             value={from}
+            aria-invalid={Boolean(invalidRange)}
+            aria-describedby={invalidRange ? 'dashboard-range-error' : undefined}
             onChange={(e) => setFrom(e.target.value)}
           />
         </div>
@@ -227,14 +237,20 @@ export default function DashboardPage() {
             type="date"
             className="field-control"
             value={to}
+            aria-invalid={Boolean(invalidRange)}
+            aria-describedby={invalidRange ? 'dashboard-range-error' : undefined}
             onChange={(e) => setTo(e.target.value)}
           />
         </div>
-        <button type="button" className="btn btn-secondary" onClick={loadSummary} disabled={loading}>
-          {loading ? 'Actualizando...' : 'Aplicar período'}
+        <button type="submit" className="btn btn-secondary" disabled={Boolean(invalidRange)}>
+          Aplicar período
         </button>
-      </section>
+      </form>
+      {invalidRange ? <p id="dashboard-range-error" className="field-error" role="alert">{invalidRange}</p> : null}
+      {error ? <QueryError message={error} onRetry={reload} /> : null}
+      {loading ? <div role="status" aria-label="Cargando indicadores"><PageSkeleton /></div> : null}
 
+      {summary ? <div className="dashboard-results">
       <section className="kpi-bento" aria-label="Indicadores clave de rendimiento">
         <article className="kpi-featured">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-sm)' }}>
@@ -255,7 +271,8 @@ export default function DashboardPage() {
           </div>
           <div className="kpi-value">{kpis.completedCount ?? 0}</div>
           <span className="kpi-meta">
-            Asistencia efectiva: <strong className="tabular">{kpis.attendanceRate ?? 100}%</strong>
+            Asistencia efectiva:{' '}
+            <strong className="tabular">{kpis.attendanceRate == null ? 'Sin atenciones evaluables' : `${kpis.attendanceRate}%`}</strong>
           </span>
         </article>
 
@@ -397,6 +414,7 @@ export default function DashboardPage() {
           ]}
         />
       </section>
+      </div> : null}
     </div>
   );
 }

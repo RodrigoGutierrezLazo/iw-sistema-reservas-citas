@@ -19,6 +19,10 @@ export class AppointmentRepository extends BaseTenantRepository {
     return this.findOne(tenantId, { idempotencyKey });
   }
 
+  async distinctServiceUuids(tenantId, filter) {
+    return this.model.distinct('serviceUuid', this.scopedFilter(tenantId, filter));
+  }
+
   async findOverlappingForProfessional(
     tenantId,
     professionalUuid,

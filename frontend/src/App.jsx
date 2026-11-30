@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import { AppShell } from './components/layout/AppShell.jsx';
+import { EmptyState } from './components/ui/EmptyState.jsx';
 import { PageSkeleton } from './components/ui/Skeleton.jsx';
 import { AuthProvider, useAuth } from './context/AuthContext.jsx';
 import { ThemeProvider, useTheme } from './context/ThemeContext.jsx';
@@ -17,11 +18,27 @@ const ProfessionalsPage = lazy(() => import('./pages/ProfessionalsPage.jsx'));
 const ServicesPage = lazy(() => import('./pages/ServicesPage.jsx'));
 const UsersRolesPage = lazy(() => import('./pages/UsersRolesPage.jsx'));
 
+const privatePages = [
+  { path: 'dashboard', Page: DashboardPage, permissions: ['dashboard:read'] },
+  { path: 'agenda', Page: AgendaPage, permissions: ['appointments:read:all', 'appointments:read:own'] },
+  { path: 'reservar', Page: BookingWizardPage, permissions: ['appointments:create', 'appointments:create:own'] },
+  { path: 'citas', Page: AppointmentsPage, permissions: ['appointments:read:all', 'appointments:read:own'] },
+  { path: 'clientes', Page: ClientsPage, permissions: ['clients:read'] },
+  { path: 'profesionales', Page: ProfessionalsPage, permissions: ['professionals:manage', 'schedules:manage'] },
+  { path: 'servicios', Page: ServicesPage, permissions: ['services:read'] },
+  { path: 'usuarios-rbac', Page: UsersRolesPage, permissions: ['users:manage', 'roles:manage'] },
+];
+
 function DefaultLanding() {
-  const { user, hasPermission } = useAuth();
+  const { user, hasAnyPermission, hasPermission } = useAuth();
   if (hasPermission('dashboard:read')) return <Navigate to="/dashboard" replace />;
-  if (user?.role === 'cliente') return <Navigate to="/reservar" replace />;
-  return <Navigate to="/agenda" replace />;
+  if (user?.role === 'cliente' && hasAnyPermission('appointments:create', 'appointments:create:own')) {
+    return <Navigate to="/reservar" replace />;
+  }
+  const page = privatePages.find(({ permissions, path }) =>
+    !(user?.role === 'cliente' && path === 'agenda') && hasAnyPermission(...permissions),
+  );
+  return <Navigate to={page ? `/${page.path}` : '/sin-acceso'} replace />;
 }
 
 function ProtectedRoute({ anyOf = [], children }) {
@@ -35,7 +52,7 @@ function ProtectedRoute({ anyOf = [], children }) {
 }
 
 function AppRoutes() {
-  const { loading, authenticated } = useAuth();
+  const { loading, authenticated, user, organization } = useAuth();
   const { theme } = useTheme();
 
   if (loading) {
@@ -53,72 +70,19 @@ function AppRoutes() {
           <Route path="/login" element={<LoginPage />} />
           <Route
             path="/"
-            element={authenticated ? <AppShell /> : <Navigate to="/login" replace />}
+            element={authenticated ? <AppShell key={`${organization.uuid}:${user.uuid}`} /> : <Navigate to="/login" replace />}
           >
             <Route index element={<DefaultLanding />} />
+            {privatePages.map(({ path, Page, permissions }) => (
+              <Route
+                key={path}
+                path={path}
+                element={<ProtectedRoute anyOf={permissions}><Page /></ProtectedRoute>}
+              />
+            ))}
             <Route
-              path="dashboard"
-              element={
-                <ProtectedRoute anyOf={['dashboard:read']}>
-                  <DashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="agenda"
-              element={
-                <ProtectedRoute anyOf={['appointments:read:all', 'appointments:read:own']}>
-                  <AgendaPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="reservar"
-              element={
-                <ProtectedRoute anyOf={['appointments:create', 'appointments:create:own']}>
-                  <BookingWizardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="citas"
-              element={
-                <ProtectedRoute anyOf={['appointments:read:all', 'appointments:read:own']}>
-                  <AppointmentsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="clientes"
-              element={
-                <ProtectedRoute anyOf={['clients:read']}>
-                  <ClientsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="profesionales"
-              element={
-                <ProtectedRoute anyOf={['professionals:manage', 'schedules:manage']}>
-                  <ProfessionalsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="servicios"
-              element={
-                <ProtectedRoute anyOf={['services:read']}>
-                  <ServicesPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="usuarios-rbac"
-              element={
-                <ProtectedRoute anyOf={['users:manage', 'roles:manage']}>
-                  <UsersRolesPage />
-                </ProtectedRoute>
-              }
+              path="sin-acceso"
+              element={<EmptyState title="Sin módulos asignados" description="Contacta al administrador de tu organización." />}
             />
             <Route path="*" element={<DefaultLanding />} />
           </Route>

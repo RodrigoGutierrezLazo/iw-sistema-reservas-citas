@@ -4,14 +4,19 @@ import interactionPlugin from '@fullcalendar/interaction';
 import FullCalendar from '@fullcalendar/react';
 import timeGridPlugin from '@fullcalendar/timegrid';
 import { CalendarPlus } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AppointmentActionDialog } from '../components/appointments/AppointmentActionDialog.jsx';
 import { NativeDialog } from '../components/ui/NativeDialog.jsx';
+import { QueryError } from '../components/ui/QueryError.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
-import { api } from '../services/api.js';
-import { notifyError, notifySuccess } from '../utils/alerts.js';
-import { dayjs } from '../utils/formatters.js';
+import { useLatestQuery } from '../hooks/useLatestQuery.js';
+import { api, getIdempotentAttempt } from '../services/api.js';
+import { notifySuccess } from '../utils/alerts.js';
+import { calendarDateRange, calendarTimeZonePlugin, loadCalendarAppointments } from '../utils/calendar.js';
+import { dayjs, STATUS_META } from '../utils/formatters.js';
+
+const calendarPlugins = [dayGridPlugin, timeGridPlugin, interactionPlugin, calendarTimeZonePlugin];
 
 const EVENT_COLORS = {
   programada: { bg: '#fef3c7', border: '#d97706', text: '#78350f' },
@@ -24,11 +29,12 @@ const EVENT_COLORS = {
 export default function AgendaPage() {
   const { organization, hasPermission, user } = useAuth();
   const tz = organization?.timezone || 'America/Lima';
-
-  const [appointments, setAppointments] = useState([]);
-  const [professionals, setProfessionals] = useState([]);
-  const [clients, setClients] = useState([]);
-  const [services, setServices] = useState([]);
+  const canReadAll = hasPermission('appointments:read:all');
+  const canLoadProfessionals = hasPermission('professionals:read');
+  const canReadClients = hasPermission('clients:read');
+  const canReadServices = hasPermission('services:read');
+  const canCreate = hasPermission('appointments:create');
+  const [range, setRange] = useState(null);
 
   const [filterProf, setFilterProf] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
@@ -43,68 +49,62 @@ export default function AgendaPage() {
     notes: '',
   });
   const [savingQuick, setSavingQuick] = useState(false);
+  const [quickError, setQuickError] = useState('');
+  const quickAttempt = useRef(null);
 
   useEffect(() => {
     document.title = `Agenda Interactiva | ${organization?.name || 'AgendaSaaS'}`;
   }, [organization]);
 
-  const loadData = useCallback(async () => {
-    try {
-      const params = new URLSearchParams({ limit: '200' });
-      if (filterProf) params.set('professionalUuid', filterProf);
-      if (filterStatus) params.set('status', filterStatus);
+  const loadOptions = useCallback(async (signal) => {
+    const [professionals, services, clients] = await Promise.all([
+      canLoadProfessionals ? api.get('/professionals', { signal }) : null,
+      canCreate && canReadServices ? api.get('/services', { signal }) : null,
+      canCreate && canReadClients ? api.get('/clients?limit=150', { signal }) : null,
+    ]);
+    return { professionals: professionals?.data || [], services: services?.data || [], clients: clients?.data || [] };
+  }, [canCreate, canLoadProfessionals, canReadClients, canReadServices]);
+  const options = useLatestQuery(loadOptions);
+  const { professionals = [], services = [], clients = [] } = options.data || {};
 
-      const requests = [
-        api.get(`/appointments?${params.toString()}`),
-        api.get('/professionals'),
-        api.get('/services'),
-      ];
-      if (hasPermission('clients:read')) {
-        requests.push(api.get('/clients?limit=150'));
-      }
-
-      const [apptsRes, profsRes, srvsRes, clientsRes] = await Promise.all(requests);
-      setAppointments(apptsRes.data || []);
-      setProfessionals(profsRes.data || []);
-      setServices(srvsRes.data || []);
-      if (clientsRes) setClients(clientsRes.data || []);
-    } catch (err) {
-      notifyError(err.message || 'Error al cargar la agenda');
-    }
-  }, [filterProf, filterStatus, hasPermission]);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+  const loadEvents = useCallback((signal) => loadCalendarAppointments({
+    ...range, professionalUuid: canReadAll && canLoadProfessionals ? filterProf : '', status: filterStatus,
+  }, signal), [range, canReadAll, canLoadProfessionals, filterProf, filterStatus]);
+  const calendar = useLatestQuery(range ? loadEvents : null);
+  const handleDatesSet = useCallback((info) => {
+    const next = calendarDateRange(info);
+    setRange((previous) => previous?.from === next.from && previous.to === next.to ? previous : next);
+  }, []);
 
   const events = useMemo(
     () =>
-      appointments.map((a) => {
+      (calendar.data || []).map((a) => {
         const palette = EVENT_COLORS[a.status] || EVENT_COLORS.programada;
         return {
           id: a.uuid,
-          title: `${a.client?.name || 'Cliente'} · ${a.service?.name || 'Servicio'}`,
+          title: `${a.client?.name || 'Cliente'} · ${a.service?.name || 'Servicio'} · ${STATUS_META[a.status]?.label || a.status}`,
           start: a.startAt,
           end: a.endAt,
           backgroundColor: palette.bg,
           borderColor: palette.border,
           textColor: palette.text,
+          interactive: true,
           extendedProps: { appointment: a },
         };
       }),
-    [appointments],
+    [calendar.data],
   );
 
   const handleDateClick = (info) => {
-    if (!hasPermission('appointments:create')) return;
-    const clickedLocal = dayjs(info.date).tz(tz);
-    const defaultStart =
-      info.allDay ? clickedLocal.hour(10).minute(0).second(0) : clickedLocal;
+    if (!canCreate || !options.data) return;
+    const defaultStart = info.allDay ? `${info.dateStr.slice(0, 10)}T10:00` : info.dateStr.slice(0, 16);
+    setQuickError('');
+    quickAttempt.current = null;
     setQuickForm({
       clientUuid: clients[0]?.uuid || '',
       professionalUuid: filterProf || professionals[0]?.uuid || '',
       serviceUuid: services[0]?.uuid || '',
-      startAt: defaultStart.format('YYYY-MM-DDTHH:mm'),
+      startAt: defaultStart,
       notes: '',
     });
     setQuickOpen(true);
@@ -112,25 +112,18 @@ export default function AgendaPage() {
 
   const handleQuickCreate = async (e) => {
     e.preventDefault();
+    if (savingQuick) return;
     setSavingQuick(true);
+    setQuickError('');
     try {
-      const startIso = dayjs.tz(quickForm.startAt, 'YYYY-MM-DDTHH:mm', tz).toISOString();
-      await api.post(
-        '/appointments',
-        {
-          clientUuid: quickForm.clientUuid,
-          professionalUuid: quickForm.professionalUuid,
-          serviceUuid: quickForm.serviceUuid,
-          startAt: startIso,
-          notes: quickForm.notes,
-        },
-        { idempotencyKey: crypto.randomUUID() },
-      );
+      const payload = { ...quickForm, startAt: dayjs.tz(quickForm.startAt, 'YYYY-MM-DDTHH:mm', tz).toISOString() };
+      quickAttempt.current = getIdempotentAttempt(quickAttempt.current, payload);
+      await api.post('/appointments', payload, { idempotencyKey: quickAttempt.current.key });
       notifySuccess('Cita registrada correctamente en la agenda');
       setQuickOpen(false);
-      await loadData();
+      calendar.reload();
     } catch (err) {
-      notifyError(err.message || 'No se pudo agendar la cita');
+      setQuickError(err.message || 'No se pudo agendar la cita');
     } finally {
       setSavingQuick(false);
     }
@@ -151,7 +144,7 @@ export default function AgendaPage() {
         </div>
 
         <div className="page-actions">
-          {hasPermission('appointments:create') ? (
+          {canCreate ? (
             <Link to="/reservar" className="btn btn-primary">
               <CalendarPlus size={16} aria-hidden="true" />
               Nueva cita guiada
@@ -161,7 +154,7 @@ export default function AgendaPage() {
       </header>
 
       <section className="surface-panel filter-bar" aria-label="Filtros de agenda">
-        {hasPermission('appointments:read:all') ? (
+        {canReadAll && canLoadProfessionals ? (
           <div className="field">
             <label htmlFor="agenda-prof" className="field-label">
               Profesional
@@ -202,22 +195,32 @@ export default function AgendaPage() {
         </div>
       </section>
 
-      <section className="surface-panel" style={{ padding: 'var(--space-md)' }} aria-label="Calendario semanal y mensual">
+      {options.error ? <QueryError message={options.error} onRetry={options.reload} /> : null}
+      <section className="surface-panel calendar-panel" aria-label="Calendario diario, semanal y mensual">
+        {calendar.error ? <QueryError message={calendar.error} onRetry={calendar.reload} /> : (
+          <p className="calendar-status" role="status">
+            {calendar.loading || !range ? 'Cargando citas del período…' : calendar.data?.length === 0 ? 'No hay citas en este período.' : ''}
+          </p>
+        )}
         <FullCalendar
-          plugins={[dayGridPlugin, timeGridPlugin, interactionPlugin]}
+          plugins={calendarPlugins}
           locale={esLocale}
-          initialView="timeGridWeek"
+          timeZone={tz}
+          initialView={window.matchMedia('(max-width: 600px)').matches ? 'timeGridDay' : 'timeGridWeek'}
           firstDay={1}
-          slotMinTime="07:00:00"
-          slotMaxTime="21:00:00"
+          scrollTime="07:00:00"
           allDaySlot={false}
-          height="auto"
+          height={640}
+          dayMaxEvents
+          eventMinHeight={24}
+          views={{ timeGridWeek: { dayHeaderFormat: { weekday: 'short', day: 'numeric' } } }}
           headerToolbar={{
             left: 'prev,next today',
             center: 'title',
             right: 'timeGridDay,timeGridWeek,dayGridMonth',
           }}
           events={events}
+          datesSet={handleDatesSet}
           dateClick={handleDateClick}
           eventClick={(info) => {
             setSelectedAppt(info.event.extendedProps.appointment);
@@ -229,7 +232,7 @@ export default function AgendaPage() {
         appointment={selectedAppt}
         open={Boolean(selectedAppt)}
         onClose={() => setSelectedAppt(null)}
-        onUpdated={loadData}
+        onUpdated={calendar.reload}
         professionals={professionals}
       />
 
@@ -239,6 +242,7 @@ export default function AgendaPage() {
         title="Registrar cita rápida desde calendario"
       >
         <form className="form-stack" onSubmit={handleQuickCreate}>
+          {quickError ? <p className="field-error" role="alert">{quickError}</p> : null}
           <div className="field">
             <label htmlFor="quick-client" className="field-label">
               Cliente
