@@ -1,138 +1,72 @@
-# Guía de Sustentación — Sistema Web de Reservas de Citas (SaaS Multi-Inquilino)
+# Guía de sustentación · 12 a 14 minutos
 
-**Asignatura:** Ingeniería Web (IW) — Evaluación Final  
-**Grupo:** `G0208` | **Proyecto N.°:** `2`  
-**Integrantes:**
-- **Rodrigo Gutiérrez Lazo**
-- **Luis Antonio Vila Meza**
-- **Grecia Kyara Vila Navarro**
+## Preparación
 
----
+Usa la copia local de demostración y los comandos del [README](../README.md). Verifica `/api/v1/health` y prueba el acceso de Aurora y Nórdica antes de exponer. Deja Chrome abierto en el login y VS Code en `backend/src/controllers/AppointmentController.js`. Espera a que termine la primera descarga de MongoDB antes de entrar al aula.
 
-## 1. Alineamiento con la Rúbrica de Evaluación (Meta: 21/21 puntos)
+Durante el recorrido se crearán **Servicio de sustentación** (30 minutos y S/ 45) y **Profesional de sustentación** con el administrador de Aurora. Para el profesional basta un nombre, una especialidad y un correo de prueba como `sustentacion-profesional@prueba.example`. Usa a Lucía Paredes del catálogo demo como cliente. Elige el próximo lunes en la zona de la organización, desde las 09:00. Prepara dos pestañas con sesión de Aurora y un perfil separado de Chrome para Nórdica.
 
-| Criterio | Peso | Qué demostramos en el proyecto | Evidencia en el repositorio |
-| :--- | :---: | :--- | :--- |
-| **1. Funcionalidad Completa e Impacto** | 6 | Flujo completo SaaS multi-inquilino end-to-end: autenticación por cookies `HttpOnly`, 2 organizaciones independientes, catálogo de servicios y profesionales con horarios/ausencias, cálculo dinámico de slots en zona horaria del inquilino (`America/Lima`), wizard de reserva en 3 pasos, máquina de estados de cita, panel analítico con Chart.js, calendario FullCalendar y bandeja de notificaciones. Persistencia dual: **MongoDB Atlas** por `MONGODB_URI` o motor local persistente **WiredTiger** en desarrollo (`backend/.local-mongo-data/`). | [db.js](../backend/src/config/db.js), [AppointmentService.js](../backend/src/services/AppointmentService.js), [BookingWizardPage.jsx](../frontend/src/pages/BookingWizardPage.jsx) |
-| **2. Aplicación de Principios SOLID y Arquitectura** | 6 | Capas estrictamente separadas (`Route -> Middleware -> Controller -> Service -> Repository -> Model`), DTO mappers que ocultan `_id` y `passwordHash` exponiendo solo `uuid`, contenedor de composición explícito (`buildContainer()`), política RBAC centralizada (`AuthorizationPolicy`) y aislamiento multi-inquilino en `BaseTenantRepository`. | [container.js](../backend/src/container.js), [BaseTenantRepository.js](../backend/src/repositories/BaseTenantRepository.js), [AuthorizationPolicy.js](../backend/src/policies/AuthorizationPolicy.js) |
-| **3. Reglas de Negocio y Seguridad** | 4 | Prevención matemática de solapamiento en intervalos semiabiertos `[startA, endA)` y `[startB, endB)` (`a0 < b1 && b0 < a1`), serialización de concurrencia con `KeyedMutex` por profesional/fecha, `Idempotency-Key`, zona horaria con Day.js (`dayjs/plugin/timezone`), RBAC con 4 roles (`admin`, `recepcionista`, `profesional`, `cliente`) y denegación por defecto, `UUID` v4 público, CSP/Helmet, Fetch Metadata CSRF, rate limiting, `sanitizeNoSql` y bcryptjs (factor 12). | [date.js](../backend/src/utils/date.js), [mutex.js](../backend/src/utils/mutex.js), [apiRoutes.js](../backend/src/routes/apiRoutes.js) |
-| **4. Calidad Técnica y Librerías** | 3 | Stack limpio y sin código muerto: backend Express + Mongoose + Day.js + Validator + Bcryptjs + Helmet + JSON Web Token; frontend React 18 + Vite 6 + FullCalendar + Chart.js + Lucide + `@tanstack/react-table`; pruebas de integración automatizadas con `node:test` + Supertest cubriendo auth, RBAC, solapamiento, concurrencia, aislamiento cross-tenant y máquina de estados; diseño accesible WCAG con CSS Grid, Container Queries (`@container`), `<dialog>` nativo y paleta OKLCH. | [api.test.js](../backend/src/tests/api.test.js), [tokens.css](../frontend/src/styles/tokens.css), [primitives.css](../frontend/src/styles/primitives.css) |
-| **5. Trabajo en Equipo (Git Flow & SDD)** | 2 | Metodología **OpenSpec SDD** (`openspec/specs/` con 7 dominios derivados de las 59 historias de usuario y 236 escenarios Gherkin de la Fase C1, más cambio archivado en `openspec/changes/archive/2026-11-24-mvp-reservas-saas/`), archivo rector `AGENTS.md`, estándar de diseño `.impeccable.md`, documentación de trazabilidad y commits estructurados bajo Conventional Commits. | [AGENTS.md](../AGENTS.md), [.impeccable.md](../.impeccable.md), [openspec/config.yaml](../openspec/config.yaml) |
+## Recorrido práctico
 
----
+| Tiempo | Pantalla y acción | Resultado y explicación | Archivo en VS Code | Si falla |
+|---|---|---|---|---|
+| 1 min | Login. Explica cómo dos negocios comparten la aplicación y mantienen sus agendas separadas. | React presenta la interfaz. Express recibe peticiones y MongoDB conserva las citas. | [README](../README.md), [app.js](../backend/src/app.js) | Abre `/api/v1/health` y comprueba el proxy y la conexión. |
+| 1 min | Acceso rápido de Aurora → **Administrador** → entrar. Abre Network en el navegador. | El servidor autentica contra la organización y envía una cookie `HttpOnly`. Muestra el estado y los atributos de la cookie con el valor oculto. | [AuthController.js](../backend/src/controllers/AuthController.js), [AuthService.js](../backend/src/services/AuthService.js) | Si falta el botón demo, verifica `NODE_ENV`, `DEMO_MODE` y que la URI esté vacía en la copia local. |
+| 1 min | **Servicios → Nuevo servicio** y **Profesionales y Turnos → Nuevo profesional**. | Se muestran el servicio de 30 minutos y el profesional activo. En **Turnos** revisa que ese lunes esté habilitado. | [ServiceCatalogService.js](../backend/src/services/ServiceCatalogService.js), [ProfessionalService.js](../backend/src/services/ProfessionalService.js) | Si falta contacto o duración, corrige el campo indicado y guarda de nuevo. |
+| 1 min | **Reservar Cita**. Elige Lucía y el servicio de sustentación. Selecciona el profesional, el lunes y las 09:00. Deja ambas pestañas en la pantalla de confirmación antes de guardar. | Los turnos salen de jornada, duración, ausencias y citas. La segunda pestaña reproduce el caso de una disponibilidad que cambió mientras alguien reservaba. | [AvailabilityService.js](../backend/src/services/AvailabilityService.js) | Si el día ya pasó, usa el siguiente lunes. Si falta un horario, revisa jornada, ausencias y citas. |
+| 2 min | Confirma en la primera pestaña. Confirma el mismo horario en la segunda y abre **Gestión de Citas**. | Primera solicitud `201` y segunda `409`. Sigue el flujo controller → service → repository. El mutex por organización y profesional protege la comprobación y escritura en ese proceso de Express. | [AppointmentController.js](../backend/src/controllers/AppointmentController.js), [AppointmentService.js](../backend/src/services/AppointmentService.js), [AppointmentRepository.js](../backend/src/repositories/AppointmentRepository.js) | Si la segunda pestaña se actualizó, consulta de nuevo la disponibilidad y muestra la prueba de concurrencia con `npm test`. |
+| 1,5 min | Gestiona la cita, confirma y reprograma para las 10:00. Después cancélala. | El UUID, la duración y el precio se conservan al reprogramar. Después de cancelar, el turno vuelve a estar libre. | [AppointmentService.js](../backend/src/services/AppointmentService.js), [AppointmentActionDialog.jsx](../frontend/src/components/appointments/AppointmentActionDialog.jsx) | Si 10:00 está ocupado, elige otro turno libre. Busca por cliente, servicio y fecha si la cita dejó la página visible. |
+| 1 min | **Agenda Interactiva**. Abre día, semana y mes. En **Panel Analítico**, aplica un período que contenga la cita. | La agenda pide las páginas del rango visible. El panel agrupa las citas por organización y día local. Una cancelada permanece en el historial y sale del ranking de servicios. | [AgendaPage.jsx](../frontend/src/pages/AgendaPage.jsx), [DashboardService.js](../backend/src/services/DashboardService.js) | Si el gráfico está vacío, aplica 60 días para mostrar los datos del seed y verifica las fechas. |
+| 1 min | Entra como **Cliente** de Aurora, abre **Mis Citas** y **Avisos**. Intenta abrir `/dashboard`. | Se ven sus citas y sus avisos. React redirige si falta permiso y la API responde `403` al consultar el indicador. Recepción gestiona la operación diaria y el profesional registra atenciones en su agenda. | [AuthorizationPolicy.js](../backend/src/policies/AuthorizationPolicy.js), [NotificationService.js](../backend/src/services/NotificationService.js) | Si no llega un aviso, comprueba que la cita quedó a nombre de Lucía. Muestra la prueba de fallo parcial si la reserva existe y falta un aviso. |
+| 1 min | Abre Nórdica como administrador en el otro perfil. Busca el servicio de Aurora y compara agenda y datos. | Nórdica tiene otro catálogo. La API devuelve `404` para el UUID de una cita de Aurora consultada con sesión de Nórdica. | [tenantGuard.js](../backend/src/middlewares/tenantGuard.js), [BaseTenantRepository.js](../backend/src/repositories/BaseTenantRepository.js) | Confirma el nombre de la organización en la cabecera. Usa la prueba de aislamiento si los perfiles del navegador comparten cookies. |
+| 1,5 min | Abre el escenario HU-026 en OpenSpec y su prueba, luego ejecuta `npm test`. | Une requisito, regla de intervalos, consulta MongoDB y prueba. Explica las limitaciones del mutex y de las notificaciones. | [Spec de disponibilidad](../openspec/specs/availability-scheduling/spec.md), [api.test.js](../backend/src/tests/api.test.js), [matriz](VERIFICACION_FINAL.md) | Si MongoDB aún se descarga, muestra el resultado de la verificación y la prueba en VS Code mientras termina. |
 
-## 2. Arquitectura y Flujo de Peticiones
+Para un turno más corto, muestra una reserva, su conflicto y su reprogramación, y conserva la demostración de dos organizaciones. Cierra explicando cómo cada negocio puede operar su agenda en una sola aplicación, con acceso por rol y validaciones al guardar.
 
-```text
-Cliente (React + Vite)
-   │  Cookie HttpOnly (iw_session / __Host-session) + Cabeceras Fetch Metadata
-   ▼
-Express App (backend/src/app.js)
-   ├─ securityHeaders (Helmet + CSP sin unsafe-inline scripts)
-   ├─ fetchMetadataCsrf (Sec-Fetch-Site / Origin check)
-   ├─ sanitizeNoSql (bloquea operadores $ y keys con punto)
-   ├─ apiRoutes.js
-   │    ├─ authMiddleware (verifica JWT + tokenVersion contra UserRepository)
-   │    ├─ tenantGuard (valida Organization activa e inyecta req.tenant)
-   │    └─ createRequirePermission(...) -> AuthorizationPolicy
-   ▼
-Controllers (HTTP -> parseo DTO / status code, sin lógica de negocio)
-   ▼
-Services (AppointmentService, AvailabilityService, AuthService, DashboardService, ...)
-   ├─ Reglas S-01..S-11, ALLOWED_TRANSITIONS, KeyedMutex, AuthorizationPolicy.assert(...)
-   ▼
-Repositories (BaseTenantRepository + repositorios especializados)
-   ├─ scopedFilter(tenantId, ...) -> INYECTA tenantId OBLIGATORIO en toda consulta
-   └─ dto/mappers.js -> elimina _id y passwordHash; expone uuid v4
-   ▼
-Mongoose Models / MongoDB (Atlas o WiredTiger local)
-```
+## 25 preguntas probables
 
----
+1. **¿Qué problema resuelve?** Organiza la atención por citas y reduce choques de horario entre reservas para el mismo profesional.
+2. **¿Qué es SaaS aquí?** Varias organizaciones usan la misma aplicación y servicio de base de datos. Cada una opera sobre sus propios recursos.
+3. **¿Qué significa MERN?** MongoDB almacena, Express recibe peticiones, React presenta la interfaz y Node.js ejecuta el backend.
+4. **¿Cómo se conecta React?** `api.js` llama a rutas relativas `/api/v1` con Fetch y cookies de sesión. En desarrollo, Vite reenvía las peticiones a Express.
+5. **¿Qué hace un controller?** Lee parámetros y datos de la petición, invoca al servicio y devuelve HTTP y JSON.
+6. **¿Qué hace un service?** Decide si la operación es válida y coordina repositorios. Por ejemplo, calcula el fin y verifica el turno antes de crear una cita.
+7. **¿Qué hace un repository?** Construye consultas o escrituras sobre Mongoose. El repositorio base aplica el filtro de organización.
+8. **¿Qué es JWT?** Un conjunto firmado de datos de sesión. El servidor verifica la firma y caducidad antes de consultar la cuenta y su organización.
+9. **¿Cómo se guarda y revoca la sesión?** En cookie `HttpOnly` con `SameSite=Lax`. Producción usa `Secure`. Cerrar sesión incrementa `tokenVersion` y limpia la cookie.
+10. **¿Se cifran las contraseñas?** Se almacena un hash con bcryptjs de costo 12. El login compara el texto ingresado contra ese hash.
+11. **¿Qué significa RBAC?** Cada rol tiene permisos persistidos para su organización. La API comprueba el permiso y, para operaciones propias, comprueba la asignación de la cita.
+12. **¿Qué puede hacer cada perfil?** El administrador gestiona catálogo, permisos e indicadores. Recepción registra y gestiona citas. El profesional ve su agenda y registra atenciones. El cliente gestiona sus propias reservas.
+13. **¿Qué es `tenantId`?** El UUID de la organización obtenido de la sesión autenticada. Se agrega a cada filtro del repositorio de negocio.
+14. **¿Qué sucede con un UUID de otro tenant?** El repositorio busca por UUID y organización. La cita queda fuera de la consulta y la API responde `404`.
+15. **¿Cómo se calcula disponibilidad?** Se generan inicios dentro de los tramos de trabajo y se descartan los que no dejan espacio para toda la duración o cruzan citas y ausencias.
+16. **¿Cómo se reconoce un solapamiento?** Se usa `inicioA < finB && inicioB < finA`. Dos citas donde una termina al comenzar la otra son válidas.
+17. **¿Qué pasa con dos solicitudes simultáneas?** El mutex permite que una escritura termine antes de validar la siguiente en el mismo proceso. La segunda ve el horario ocupado.
+18. **¿Qué aporta la idempotencia?** Una repetición con la misma clave, autor y datos recupera la cita existente. Una clave incompatible devuelve `409`.
+19. **¿Qué se preserva al reprogramar?** El mismo UUID, duración y precio pactados. El servidor valida primero el destino y conserva la cita ante un conflicto.
+20. **¿Cuáles son los estados y sus límites?** Programada o confirmada pueden terminar como completada, cancelada o no asistió. Completar se permite desde el inicio e inasistencia desde el fin.
+21. **¿Cómo carga FullCalendar?** Su evento `datesSet` entrega el rango de la vista. React solicita todas las páginas de ese rango y cancela consultas obsoletas.
+22. **¿Cómo se calculan los indicadores?** MongoDB cuenta programadas, agrupa las citas no canceladas por servicio y agrupa las completadas por cliente, en el período y tenant autenticados.
+23. **¿Qué evidencia hay de SDD?** El commit `65a56c8` contiene propuesta, diseño, tareas y especificaciones antes de los commits de backend y frontend. HU-026 une regla, código y prueba.
+24. **¿Dónde se ve SOLID?** En la separación de responsabilidades y los repositorios inyectados por constructor. Servicios como el de citas aún importan constantes de modelos y tienen acoplamiento que puede describirse.
+25. **¿Qué se probó y cuáles son los límites?** La suite usa MongoDB temporal y el recorrido Chrome cubre la operación principal con datos de prueba. El mutex es por proceso, el panel llega a 366 días y los avisos fallidos se registran sin reenvío automático. Consulta la [verificación final](VERIFICACION_FINAL.md).
 
-## 3. Aplicación Concreta de los 5 Principios SOLID
+## Archivos para estudiar
 
-1. **SRP (Single Responsibility Principle):**
-   - Los *controllers* (`backend/src/controllers/*`) solo traducen HTTP (`req.params`, `req.query`, `req.body`, `res.status`).
-   - Las utilidades de tiempo y solapamiento viven aisladas en `backend/src/utils/date.js`.
-   - El mapeo hacia respuestas públicas seguras vive en `backend/src/dtos/mappers.js`.
-   - Cada módulo en `frontend/src/pages/` y `frontend/src/components/` tiene una sola responsabilidad visual/interactiva.
-2. **OCP (Open/Closed Principle):**
-   - `ALLOWED_TRANSITIONS` en `AppointmentService.js` y `DEFAULT_ROLE_PERMISSIONS` en `AuthorizationPolicy.js` permiten extender permisos o transiciones declarativamente sin reescribir condicionales dispersos.
-   - `BaseTenantRepository` encapsula paginación, proyección segura (`-_id`) y scoping por inquilino; cada repositorio hijo hereda ese comportamiento sin duplicarlo.
-3. **LSP (Liskov Substitution Principle):**
-   - Todos los repositorios de entidades multi-inquilino (`ClientRepository`, `ProfessionalRepository`, `ServiceRepository`, `AppointmentRepository`, `NotificationRepository`, `UserRepository`, `RolePolicyRepository`) extienden `BaseTenantRepository` respetando el contrato de `tenantId` obligatorio y retorno mediante `uuid`.
-4. **ISP (Interface Segregation Principle):**
-   - La matriz de permisos granular (`appointments:read:all` vs `appointments:read:own`, `appointments:create` vs `appointments:create:own`, `appointments:confirm`, `appointments:complete`, `appointments:no_show`, `appointments:cancel` vs `appointments:cancel:own`) separa exactamente lo que cada rol necesita en UI y API.
-5. **DIP (Dependency Inversion Principle):**
-   - `backend/src/container.js` (`buildContainer()`) instancia repositorios, políticas, servicios y controladores inyectando dependencias por constructor. Ningún servicio instancia directamente modelos de Mongoose ni depende de `req`/`res`.
-
----
-
-## 4. Lógica Crítica de Negocio y Seguridad
-
-### A. Prevención de Solapamiento y Concurrencia (`S-01`, `S-02`)
-En `backend/src/utils/date.js`:
-```js
-export function intervalsOverlap(startA, endA, startB, endB) {
-  const a0 = new Date(startA).getTime();
-  const a1 = new Date(endA).getTime();
-  const b0 = new Date(startB).getTime();
-  const b1 = new Date(endB).getTime();
-  return a0 < b1 && b0 < a1;
-}
-```
-- **Intervalo semiabierto `[start, end)`:** Si una cita termina a las `10:00` (`endA`) y otra comienza a las `10:00` (`startB`), `a0 < b1 && b0 < a1` evalúa `false` -> las citas contiguas están permitidas.
-- **Exclusión mutua (`KeyedMutex`):** Ante dos solicitudes simultáneas (`Promise.all`) para el mismo profesional y fecha, `AppointmentService` serializa la sección crítica con `this.mutex.runExclusive(...)`, garantizando que solo la primera reserva se concrete y la segunda responda `409 Conflict`.
-- **Idempotencia:** La cabecera opcional `Idempotency-Key` evita duplicar reservas ante reintentos de red.
-
-### B. Multi-Tenancy Estricto (`S-08`)
-- Cada usuario pertenece a una `Organization` (`tenantId`).
-- El JWT firmado contiene `tenantId`, pero `tenantGuard` verifica en base de datos que la organización siga activa.
-- Toda operación pasa `actor.tenantId` a repositorios que heredan `BaseTenantRepository.scopedFilter(tenantId, filter)`. Incluso si un atacante conoce el `uuid` exacto de una cita o cliente de otra empresa (`Clínica Aurora` vs `Barbería Nórdica`), el repositorio filtra por `{ uuid, tenantId }` y devuelve `404 Not Found`.
-
-### C. Zona Horaria del Inquilino (`America/Lima`)
-- Toda conversión desde entrada del usuario (`YYYY-MM-DD` + `HH:mm`) se interpreta explícitamente en `org.timezone` con `parseTenantDateTime(dateStr, timeStr, tz)` y se almacena como `Date` UTC en MongoDB.
-- El cálculo de disponibilidad (`AvailabilityService`) evalúa jornada semanal ISO (`1 = lunes .. 7 = domingo`), bloques de ausencia (`absences`), citas activas (`programada`, `confirmada`) y regla de no agendar en el pasado.
-
----
-
-## 5. Guion de Demostración en Vivo (5–7 minutos)
-
-1. **Autenticación y Acceso Multi-Inquilino (`/login`):**
-   - Mostrar el selector de organización (`clinica-aurora` y `barberia-nordica`) y botones de acceso rápido demo.
-   - Iniciar sesión como `admin@aurora.pe` / `Demo2026!`. Señalar en DevTools que no existen tokens en `localStorage`: la sesión viaja por cookie `HttpOnly` + `SameSite=Lax`.
-2. **Dashboard Analítico (`/`):**
-   - Mostrar KPIs operacionales (`Citas hoy`, `Confirmadas`, `Pendientes`, `Completadas`, `Ingresos`), los 3 gráficos de Chart.js (citas por estado, citas por día y top servicios) y la tabla de clientes frecuentes.
-3. **Agenda Visual y Wizard de Reserva (`/agenda` y `/reservar`):**
-   - Abrir FullCalendar en vistas Día / Semana / Mes con citas reales del día.
-   - Ir a `/reservar`: seleccionar servicio -> seleccionar profesional -> elegir fecha y ver horarios libres calculados dinámicamente -> seleccionar cliente -> confirmar reserva.
-   - Explicar que el backend calcula `endAt = startAt + service.durationMin` y protege contra doble reserva simultánea.
-4. **Máquina de Estados y Notificaciones (`/citas` + Drawer):**
-   - Confirmar / completar / cancelar una cita mostrando las transiciones permitidas (`programada -> confirmada -> completada` o `cancelada` / `no_asistio`).
-   - Abrir la campana de notificaciones para ver las alertas generadas por los eventos de cita.
-5. **Seguridad RBAC y Aislamiento Cross-Tenant:**
-   - Cambiar de organización cerrando sesión e ingresando con `admin@nordica.pe` (`Barbería Nórdica`). Mostrar que el catálogo, calendario y clientes son completamente distintos e inaccesibles desde `Clínica Aurora`.
-   - Iniciar sesión con `lucia.paredes@correo.pe` (rol `cliente`) para mostrar cómo el menú lateral y la API restringen la vista únicamente a sus propias citas y reservas (`appointments:read:own`, `appointments:create:own`).
-6. **Pruebas Automatizadas en Terminal:**
-   - Ejecutar `npm test` y mostrar los 6 escenarios de integración superados en vivo.
-
----
-
-## 6. Posibles Preguntas del Jurado y Respuestas Clave
-
-| Pregunta probable | Cómo responder con precisión técnica |
-| :--- | :--- |
-| **¿Cómo evitan que dos recepcionistas reserven la misma hora al mismo segundo?** | Combinamos validación matemática `[startA, endA) ∩ [startB, endB)` (`a0 < b1 && b0 < a1`) dentro de una sección crítica serializada por `KeyedMutex` por profesional y fecha, además de soportar `Idempotency-Key`. |
-| **¿Cómo garantizan que una empresa no vea datos de otra si comparten la misma base de datos?** | Patrón **Tenant-Scoped Repository**: `BaseTenantRepository` exige `tenantId` no vacío en todo método (`scopedFilter`, `create`, `updateByUuid`, `aggregate`) y sobrescribe cualquier `tenantId` malicioso en filtros. Se valida en el test de integración `cross-tenant`. |
-| **¿Por qué usan UUID en URLs en lugar del `_id` de MongoDB?** | Para prevenir enumeración/adivinación secuencial (IDOR) y desacoplar el contrato REST del motor de persistencia. Los mappers (`dtos/mappers.js`) omiten `_id` y `__v` en todas las respuestas. |
-| **¿Qué aporta OpenSpec / SDD en este proyecto?** | Las reglas y requisitos (59 historias de usuario y 236 escenarios Gherkin) se formalizaron en especificaciones por dominio (`openspec/specs/`) antes de programar, asegurando trazabilidad directa entre especificación, código y tests. |
-| **¿Cómo funciona la persistencia sin obligar credenciales Atlas en la máquina evaluadora?** | `backend/src/config/db.js` prioriza `MONGODB_URI` (MongoDB Atlas o MongoDB externo) y, si no está definido en desarrollo, levanta automáticamente un servidor MongoDB real con motor **WiredTiger** persistente en `backend/.local-mongo-data/` con *seed* idempotente. |
-
----
-
-## 7. Distribución Sugerida para la Exposición (Grupo G0208)
-
-- **Rodrigo Gutiérrez Lazo:** Arquitectura SaaS multi-inquilino, flujo Backend (`Controller–Service–Repository`, `Container`, `OpenSpec SDD`), seguridad (`JWT HttpOnly`, `AuthorizationPolicy`, `tenantGuard`) y demostración de pruebas automatizadas (`npm test`).
-- **Luis Antonio Vila Meza:** Motor de disponibilidad horaria (`Day.js` + zona horaria), lógica de solapamiento (`intervalsOverlap` + `KeyedMutex`), máquina de estados de cita y catálogo de profesionales/servicios.
-- **Grecia Kyara Vila Navarro:** Diseño UI/UX (`OKLCH`, modo claro/oscuro, diseño responsivo con `@container` queries, `<dialog>` nativo), Agenda FullCalendar, Wizard de reserva en 3 pasos, Dashboard analítico con Chart.js y pruebas RBAC multi-rol.
+| Archivo | Funciones y relación que debes poder explicar |
+|---|---|
+| [frontend/src/services/api.js](../frontend/src/services/api.js) | `request` envía cookies y traduce errores. `getIdempotentAttempt` conserva la clave al reintentar la misma reserva. |
+| [frontend/src/pages/BookingWizardPage.jsx](../frontend/src/pages/BookingWizardPage.jsx) | `loadSlots` y `handleConfirm` conectan selección de turno y alta con la API. La validación decisiva ocurre en el backend. |
+| [frontend/src/pages/AgendaPage.jsx](../frontend/src/pages/AgendaPage.jsx) | `handleDatesSet` actualiza rango. Delega paginación y zona a `calendar.js`. |
+| [backend/src/routes/apiRoutes.js](../backend/src/routes/apiRoutes.js) | `createApiRouter` combina autenticación, guardia de tenant, permisos y controllers. |
+| [backend/src/controllers/AppointmentController.js](../backend/src/controllers/AppointmentController.js) | `create`, `reschedule` y `transitionStatus` adaptan HTTP y delegan decisiones al servicio. |
+| [backend/src/services/AppointmentService.js](../backend/src/services/AppointmentService.js) | `assertBookableInterval`, `create`, `reschedule` y `transitionStatus`. Explica el orden de validación, mutex, escritura y aviso. |
+| [backend/src/services/AvailabilityService.js](../backend/src/services/AvailabilityService.js) | `getAvailableSlots` combina jornadas y ausencias con citas obtenidas del repositorio. En reprogramación usa la duración pactada. |
+| [backend/src/repositories/AppointmentRepository.js](../backend/src/repositories/AppointmentRepository.js) | `findOverlappingForProfessional` traduce la condición semiabierta a MongoDB. `findByIdempotencyKey` busca la repetición en el tenant. |
+| [backend/src/repositories/BaseTenantRepository.js](../backend/src/repositories/BaseTenantRepository.js) | `scopedFilter`, `findPaginated` y `aggregate` preservan el filtro por organización. |
+| [backend/src/services/AuthService.js](../backend/src/services/AuthService.js) | `login`, `authenticate` y `logout`. Explica firma, cuenta activa, expiración y versión de sesión. |
+| [backend/src/policies/AuthorizationPolicy.js](../backend/src/policies/AuthorizationPolicy.js) | `getPermissionsForRole`, `authorize` y `authorizeAny` aplican permisos persistidos en rutas y servicios. |
+| [backend/src/services/DashboardService.js](../backend/src/services/DashboardService.js) | `getSummary` reúne agregaciones MongoDB y completa días sin registros antes de responder a React. |
+| [backend/src/container.js](../backend/src/container.js) | `buildContainer` conecta repositorios, servicios y controllers mediante inyección de constructor y comparte el mutex. |
+| [backend/src/tests/api.test.js](../backend/src/tests/api.test.js) | Inicializa su MongoDB temporal y comprueba los contratos HTTP. Ubica los casos de reserva, aislamiento e indicadores. |
+| [openspec/specs/availability-scheduling/spec.md](../openspec/specs/availability-scheduling/spec.md) | HU-026 y escenarios de conflicto y límites. Señala el vínculo con `AppointmentService` y la prueba de concurrencia. |

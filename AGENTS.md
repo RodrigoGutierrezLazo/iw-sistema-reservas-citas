@@ -69,9 +69,9 @@ IW-FINAL - Sistema reservas citas/
 3. **Aislamiento multiinquilino en Repositorio (`RNF-05`)**: todo repositorio de entidad de negocio extiende `BaseTenantRepository`, que exige `tenantId` válido en **toda** lectura, conteo, agregación o escritura. Jamás se expone `_id` ni `passwordHash` fuera del servidor; los endpoints usan **`uuid` (`crypto.randomUUID()`)**.
 4. **Citas y Prevención de Solapamientos (`S-04`, `S-06`, `HU-026`)**:
    - Intervalos semiabiertos `[inicio, fin)`: conflicto si `inicioA < finB && inicioB < finA`. Citas contiguas (`finA === inicioB`) están permitidas; citas `cancelada` liberan el horario.
-   - Lock en memoria por clave `${tenantId}:${professionalUuid}` + revalidación atómica en base de datos + índice compuesto `{ tenantId, professionalUuid, startAt, endAt }`.
+   - El mutex por `${tenantId}:${professionalUuid}` protege la consulta de solapamientos y la escritura en un proceso de Express. El índice compuesto `{ tenantId, professionalUuid, startAt, endAt }` ayuda a consultar los intervalos.
    - Soporte de cabecera `Idempotency-Key` en creación para evitar duplicados ante reintentos.
-   - Snapshot inmutable de `agreedDurationMinutes` y `agreedPrice` en la cita.
+   - Duración y precio quedan acordados en la cita. Se conservan al editar el catálogo o reprogramar. Cambiar el servicio de una cita pendiente vuelve a validar el intervalo y actualiza los valores pactados.
 
 ---
 
@@ -107,14 +107,15 @@ IW-FINAL - Sistema reservas citas/
 
 ### Persistencia (MongoDB Atlas + Fallback local persistente)
 - **Con MongoDB Atlas (producción / sustentación):** define `MONGODB_URI` en `backend/.env` (ver `backend/.env.example`). El servidor se conecta directamente al clúster Atlas con pool configurado.
-- **Sin `MONGODB_URI` configurado (desarrollo local inmediato):** `backend/src/config/db.js` inicia automáticamente un motor MongoDB real local con almacenamiento persistente WiredTiger en `backend/.local-mongo-data/` (ignorado por Git) y siembra automáticamente las 2 organizaciones demo si la base está vacía.
+- **Sin `MONGODB_URI` configurado:** en desarrollo, `backend/src/config/db.js` abre MongoDB local persistente con WiredTiger en `backend/.local-mongo-data/`. La carga de las organizaciones de demostración requiere `DEMO_MODE=true` en una copia de uso local.
+- **Pruebas automatizadas:** `NODE_ENV=test` inicia una instancia temporal propia e ignora la URI externa.
 
 ### Comandos principales (desde la raíz del proyecto)
 ```powershell
 npm run install:all     # Instala dependencias de raíz, backend y frontend
 npm run dev             # Levanta backend (:5000) y frontend Vite (:5173) en paralelo
 npm run seed            # Ejecuta seed idempotente (2 organizaciones × 4 roles)
-npm test                # Ejecuta suite automatizada backend (node --test + supertest)
+npm test                # Ejecuta integración de API y pruebas de frontend
 npm run build           # Compila bundle de producción del frontend
 ```
 

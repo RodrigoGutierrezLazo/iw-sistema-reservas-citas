@@ -22,7 +22,7 @@ import { useTheme } from '../context/ThemeContext.jsx';
 import { useLatestQuery } from '../hooks/useLatestQuery.js';
 import { api } from '../services/api.js';
 import { notifySuccess } from '../utils/alerts.js';
-import { dayjs, formatCurrency } from '../utils/formatters.js';
+import { dayjs, formatCsvCell, formatCurrency } from '../utils/formatters.js';
 
 ChartJS.register(
   CategoryScale,
@@ -106,7 +106,7 @@ export default function DashboardPage() {
     ];
 
     const csv = rows
-      .map((line) => line.map((cell) => `"${String(cell ?? '').replaceAll('"', '""')}"`).join(','))
+      .map((line) => line.map(formatCsvCell).join(','))
       .join('\n');
     const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);

@@ -1,150 +1,71 @@
-# Sistema Web de Reservas de Citas — SaaS Multi-Inquilino (MERN + RBAC + SDD)
+# Sistema Web de Reservas de Citas
 
-Plataforma web full-stack para la gestión integral de reservas de citas bajo arquitectura **SaaS Multi-Inquilino** con control de acceso basado en roles (**RBAC**), prevención de solapamiento de horarios bajo concurrencia, diseño accesible en paleta **OKLCH** y desarrollo guiado por especificaciones (**OpenSpec SDD**).
+Proyecto 2 de Ingeniería Web · Grupo G0208
 
-**Curso:** Ingeniería Web (IW) — Proyecto Final  
-**Grupo:** `G0208` | **Proyecto N.°:** `2`  
-**Integrantes:**
-- Rodrigo Gutiérrez Lazo
-- Luis Antonio Vila Meza
-- Grecia Kyara Vila Navarro
+Rodrigo Gutiérrez Lazo · Luis Antonio Vila Meza · Grecia Kyara Vila Navarro
 
----
+Una clínica, barbería u otro negocio de atención por turnos puede gestionar clientes, profesionales, servicios y citas desde una misma aplicación. Cada organización tiene su propio catálogo, agenda, cuentas y métricas. Los roles de demostración son administrador, recepcionista, profesional y cliente.
 
-## Características Principales
+## Demostración local en Windows
 
-- **Multi-Tenancy Estricto (`S-08`):** Aislamiento lógico obligatorio por `tenantId` en `BaseTenantRepository`, con dos organizaciones de demostración independientes (**Clínica Dental Aurora** y **Barbería Nórdica Studio**).
-- **RBAC con Denegación por Defecto (`AuthorizationPolicy`):** 4 roles configurables por organización (`admin`, `recepcionista`, `profesional`, `cliente`) aplicados tanto en middleware/rutas como en la capa de servicios e interfaz.
-- **Motor de Disponibilidad y Antisolapamiento (`S-01`..`S-04`):** Cálculo de slots en zona horaria del inquilino (`America/Lima` con Day.js), validación en intervalos semiabiertos `[start, end)` (`a0 < b1 && b0 < a1`), serialización de concurrencia con `KeyedMutex` e idempotencia (`Idempotency-Key`).
-- **Máquina de Estados de Cita (`S-05`):** Transiciones controladas entre `programada`, `confirmada`, `completada`, `cancelada` y `no_asistio`, con notificaciones automáticas en tiempo de ejecución.
-- **Seguridad Moderna:** Sesión vía cookie `HttpOnly; SameSite=Lax` (`iw_session` en HTTP local / `__Host-session` en HTTPS producción) sin tokens en `localStorage`, protección Fetch Metadata CSRF, Helmet + CSP estricta, rate limiting, sanitización anti-NoSQL injection, contraseñas con `bcryptjs` (factor 12) y exposición pública únicamente mediante `UUID` v4.
-- **Interfaz Moderna y Accesible:** React 18 + Vite 6 + FullCalendar + Chart.js + Lucide + TanStack Table, modales `<dialog>` nativos, tablas responsivas con `@container` queries, modo claro/oscuro OKLCH y diseño adaptable para escritorio y móvil (`390px+`).
+Requiere Node.js 20 o superior, npm y los puertos 5000 y 5173 disponibles. En el primer arranque local o de pruebas, `mongodb-memory-server` puede descargar el binario de MongoDB. Usa una copia nueva destinada a la demostración, donde `backend/.local-mongo-data/` solo contendrá datos de prueba.
 
----
+```powershell
+git clone --branch mejoras-rubrica-final --single-branch https://github.com/RodrigoGutierrezLazo/iw-sistema-reservas-citas agenda-demo
+Set-Location agenda-demo
+npm ci --prefix backend
+npm ci --prefix frontend
 
-## Arquitectura y Estructura del Repositorio
-
-```text
-├── AGENTS.md                       # Contrato técnico y estándares de ingeniería
-├── .impeccable.md                  # Sistema de diseño visual OKLCH y reglas UI
-├── package.json                    # Scripts unificados del monorepo
-├── scripts/dev.mjs                 # Arranque concurrente backend + frontend
-├── openspec/                       # Especificaciones SDD por dominio y cambio archivado
-│   ├── config.yaml
-│   ├── specs/                      # 7 especificaciones de dominio (Auth, Tenancies, Citas...)
-│   └── changes/archive/            # Propuesta, diseño y tareas del MVP
-├── docs/
-│   ├── GUIA_SUSTENTACION.md        # Guía completa para exposición técnica y Q&A
-│   ├── requisitos/                 # 59 Historias de Usuario (XLSX) y 236 escenarios Gherkin
-│   └── evaluacion/                 # Rúbrica oficial de evaluación final
-├── backend/                        # API REST Express + Mongoose (Clean Layers + DI Container)
-│   └── src/
-│       ├── config/                 # Variables de entorno y conexión dual (Atlas / WiredTiger local)
-│       ├── controllers/            # Adaptadores HTTP finos
-│       ├── dtos/                   # Mappers que ocultan _id y campos sensibles
-│       ├── middlewares/            # Auth JWT, TenantGuard, Helmet, CSRF, RateLimit, NoSQL Sanitizer
-│       ├── models/                 # Esquemas Mongoose con UUID e índices compuestos
-│       ├── policies/               # Matriz y motor RBAC centralizado
-│       ├── repositories/           # BaseTenantRepository + repositorios especializados
-│       ├── routes/                 # Enrutamiento /api/v1 con permisos declarativos
-│       ├── seeds/                  # Seed idempotente (2 inquilinos × 4 roles, citas y catálogo)
-│       ├── services/               # Reglas de negocio, disponibilidad, concurrencia y KPIs
-│       ├── tests/                  # Suite de integración con node:test + Supertest
-│       ├── utils/                  # AppError, Day.js timezone, KeyedMutex, asyncHandler
-│       └── validators/             # Validación explícita con validator
-└── frontend/                       # SPA React 18 + Vite 6 + CSS moderno
-    └── src/
-        ├── components/             # AppShell, NotificationDrawer, NativeDialog, ResponsiveTable...
-        ├── context/                # AuthContext y ThemeContext
-        ├── hooks/                  # Validación accesible tras interacción (useFormValidation)
-        ├── pages/                  # Login, Dashboard, Agenda, Wizard de Reserva, Citas, Catálogos, RBAC
-        ├── services/               # Cliente fetch con cookies e idempotencia
-        ├── styles/                 # Tokens OKLCH, base, primitivas, layout y FullCalendar
-        └── utils/                  # Formateadores de fecha/moneda y alertas con SweetAlert2
-```
-
----
-
-## Requisitos Previos e Instalación
-
-- **Node.js** >= `20.0.0` (recomendado Node `20` o `22` LTS) y **npm** >= `10`.
-- **Base de datos (dos modos disponibles):**
-  - **Modo Producción / Atlas:** Configurar `MONGODB_URI` en `backend/.env` apuntando a su clúster de MongoDB Atlas.
-  - **Modo desarrollo local:** Con `NODE_ENV=development` y `MONGODB_URI` vacío, se inicia MongoDB con **WiredTiger** en `backend/.local-mongo-data/`. Los datos demo requieren `DEMO_MODE=true`.
-
-### 1. Instalar dependencias
-
-```bash
-npm run install:all
-```
-
-### 2. Configurar variables de entorno del backend
-
-Cree `backend/.env` a partir de `backend/.env.example`:
-
-```bash
-cp backend/.env.example backend/.env
-```
-
-En producción, defina `MONGODB_URI` y un `JWT_SECRET` aleatorio de al menos 32 caracteres. Cada rol necesita una política persistida para conceder permisos. En desarrollo local, un secreto vacío genera una clave temporal que cambia al reiniciar.
-
-### 3. Habilitar la demostración local (opcional)
-
-Configure estos valores en `backend/.env` para habilitar el acceso rápido y cargar las dos organizaciones cuando la base local esté vacía:
-
-```dotenv
-NODE_ENV=development
-MONGODB_URI=
-DEMO_MODE=true
-```
-
-`npm run seed` permite ejecutar la misma carga de forma explícita antes de arrancar el servidor.
-
-### 4. Ejecutar en modo desarrollo (Backend + Frontend)
-
-```bash
+$env:NODE_ENV = 'development'
+$env:DEMO_MODE = 'true'
+$env:PORT = '5000'
+$env:CORS_ORIGINS = 'http://localhost:5173'
+$env:COOKIE_SECURE = 'false'
+Remove-Item Env:MONGODB_URI -ErrorAction SilentlyContinue
 npm run dev
 ```
 
-- **Frontend (Vite):** `http://localhost:5173` (proxy `/api` hacia `:5000`)
-- **Backend (API v1):** `http://localhost:5000/api/v1/health`
+Abre la [aplicación en Vite](http://localhost:5173/login). El [endpoint de salud vía proxy](http://localhost:5173/api/v1/health) debe indicar `connected` y `local-wiredtiger`. `npm run dev` inicia Express en el puerto 5000 y Vite en el 5173. En terminales separadas se usan `npm run dev:backend` y `npm run dev:frontend`.
 
----
+En **Acceso rápido demo**, elige la organización y el perfil para completar el formulario con las credenciales públicas demo. La siguiente tabla identifica las cuentas.
 
-## Cuentas de Demostración
+| Organización | Administrador | Recepción | Profesional | Cliente |
+|---|---|---|---|---|
+| `clinica-aurora` | `admin@aurora.pe` | `recepcion@aurora.pe` | `dra.mendoza@aurora.pe` | `lucia.paredes@correo.pe` |
+| `barberia-nordica` | `admin@nordica.pe` | `recepcion@nordica.pe` | `mateo.vega@nordica.pe` | `diego.salazar@correo.pe` |
 
-La contraseña para todas las cuentas de prueba es **`Demo2026!`**.
+El arranque en modo demo carga el catálogo y las dos organizaciones si corresponde. `npm run seed` es la alternativa manual con la misma configuración local. Para repetir el guion desde un estado inicial, usa otra carpeta de demostración.
 
-| Organización (`tenant`) | Rol | Correo |
-| :--- | :--- | :--- |
-| **Clínica Dental Aurora** (`clinica-aurora`) | Administrador | `admin@aurora.pe` |
-| Clínica Dental Aurora | Recepcionista | `recepcion@aurora.pe` |
-| Clínica Dental Aurora | Profesional | `dra.mendoza@aurora.pe` |
-| Clínica Dental Aurora | Cliente | `lucia.paredes@correo.pe` |
-| **Barbería Nórdica Studio** (`barberia-nordica`) | Administrador | `admin@nordica.pe` |
-| Barbería Nórdica Studio | Recepcionista | `recepcion@nordica.pe` |
-| Barbería Nórdica Studio | Profesional | `mateo.vega@nordica.pe` |
-| Barbería Nórdica Studio | Cliente | `diego.salazar@correo.pe` |
+## Configuración y verificaciones
 
----
+| Variable | Uso |
+|---|---|
+| `NODE_ENV`, `DEMO_MODE` | La demo requiere `development`, `DEMO_MODE=true` y ausencia de URI externa. En producción se desactiva automáticamente. |
+| `MONGODB_URI` | Producción requiere una URI de MongoDB, por ejemplo Atlas. En desarrollo sin URI se utiliza MongoDB local con WiredTiger y datos persistentes en `backend/.local-mongo-data/`. |
+| `JWT_SECRET`, `JWT_EXPIRES_IN` | Producción exige un secreto propio y aleatorio de al menos 32 caracteres. En desarrollo puede usarse el secreto efímero por defecto. La caducidad predeterminada es de 8 horas. |
+| `CORS_ORIGINS`, `COOKIE_SECURE`, `PORT` | Define el origen frontend y usa HTTPS en producción, donde la cookie se emite con `Secure`. El proxy de desarrollo usa el puerto 5000. |
 
-## Comandos Útiles
+Consulta [backend/.env.example](backend/.env.example). En producción se deben aprovisionar organizaciones, cuentas y políticas de rol con un mecanismo aprobado para ese entorno. Una base nueva de producción inicia vacía. Sirve el bundle React y la ruta `/api` bajo un origen HTTPS compatible con el cliente relativo.
 
-| Comando | Descripción |
-| :--- | :--- |
-| `npm run install:all` | Instala dependencias en raíz, `backend` y `frontend` |
-| `npm run dev` | Inicia API Express (`:5000`) y Vite (`:5173`) en paralelo |
-| `npm run seed` | Siembra la demo con `DEMO_MODE=true` en desarrollo local |
-| `npm test` | Ejecuta las pruebas de integración del backend (`node:test`) |
-| `npm run build` | Compila el bundle de producción del frontend en `frontend/dist` |
-| `npm start` | Inicia únicamente el servidor backend |
+```powershell
+npm test
+npm run build
+git diff --check
+```
 
----
+Las pruebas de API inician su propio MongoDB temporal e ignoran cualquier URI externa. El script también ejecuta las pruebas de frontend con `node:test`. Vite genera `frontend/dist` por defecto. `npm start` inicia solamente Express. La [verificación final](docs/VERIFICACION_FINAL.md) registra qué casos se ejecutaron y su resultado.
 
-## Documentación Complementaria
+## Arquitectura
 
-- [Guía de Sustentación y Defensa](docs/GUIA_SUSTENTACION.md)
-- [Estándares del Repositorio (AGENTS.md)](AGENTS.md)
-- [Sistema de Diseño (.impeccable.md)](.impeccable.md)
-- [Especificaciones de Requisitos (Fase C1)](docs/requisitos/Requisitos_Sistema_Web_Reservas_Citas.md)
-- [Especificaciones OpenSpec por Dominio](openspec/specs)
+```text
+React + Vite → /api/v1 en Express → middleware JWT, tenant y RBAC
+             → Controller → Service → Repository → Mongoose → MongoDB
+```
+
+El controller traduce la petición y la respuesta HTTP. El service aplica permisos y reglas, por ejemplo disponibilidad, solapamiento y transiciones. El repository limita las consultas al `tenantId` autenticado y accede a MongoDB. `container.js` crea las dependencias y los DTO presentan UUID públicos. FullCalendar consulta el período visible y Chart.js representa indicadores del período y la organización.
+
+- [Guía de sustentación](docs/GUIA_SUSTENTACION.md)
+- [Matriz de trazabilidad, rúbrica y limitaciones](docs/VERIFICACION_FINAL.md)
+- [Requisitos C1 e índice de historias](docs/requisitos/Requisitos_Sistema_Web_Reservas_Citas.md)
+- [Especificaciones OpenSpec](openspec/specs) y [cambio MVP archivado](openspec/changes/archive/2026-11-24-mvp-reservas-saas)
+- [Reglas del repositorio](AGENTS.md) y [sistema de diseño](.impeccable.md)

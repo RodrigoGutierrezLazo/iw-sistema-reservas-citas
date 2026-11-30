@@ -9,7 +9,7 @@
     "dev:backend": "npm --prefix backend run dev",
     "dev:frontend": "npm --prefix frontend run dev",
     "seed": "npm --prefix backend run seed",
-    "test": "npm --prefix backend test && node --test frontend/src/utils/alerts.test.js frontend/src/utils/calendar.test.js frontend/src/services/api.test.js",
+    "test": "npm --prefix backend test && node --test frontend/src/services/api.test.js frontend/src/utils/alerts.test.js frontend/src/utils/calendar.test.js frontend/src/utils/formatters.test.js",
     "build": "npm --prefix frontend run build",
     "start": "npm --prefix backend start"
   },

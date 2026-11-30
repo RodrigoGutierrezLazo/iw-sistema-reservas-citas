@@ -64,6 +64,12 @@ export function formatCurrency(amount, currency = 'PEN') {
   }
 }
 
+export function formatCsvCell(value) {
+  const text = String(value ?? '');
+  const literal = typeof value === 'string' && /^\s*[=+@-]/.test(text) ? `'${text}` : text;
+  return `"${literal.replaceAll('"', '""')}"`;
+}
+
 export function shortUuid(uuid) {
   if (!uuid) return '—';
   return uuid.slice(0, 8);

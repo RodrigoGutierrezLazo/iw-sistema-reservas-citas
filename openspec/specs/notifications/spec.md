@@ -3,7 +3,8 @@
 Trazabilidad: `HU-051`, `HU-052`, `RC-02`, `S-11`.
 
 ## Requisitos
-- Toda creación, confirmación, reprogramación o cancelación persistida genera automáticamente una notificación interna (`Notification`) dirigida a las cuentas vinculadas al cliente y al profesional (si aplica) dentro del mismo `tenantId`.
+- Tras guardar una creación, confirmación, reprogramación o cancelación, se intenta registrar un aviso interno (`Notification`) por cuenta vinculada dentro del mismo `tenantId`. Los demás cambios terminales también generan avisos.
+- Si un destinatario falla, se conservan los otros avisos y la respuesta de la cita sigue indicando el resultado guardado. El fallo se registra en el servidor. La recuperación automática queda pendiente.
 - Cada usuario autenticado consulta únicamente sus propias notificaciones (`recipientUserUuid === req.auth.userUuid`), puede marcar una o todas como leídas.
 - Retroalimentación inmediata en interfaz mediante `react-toastify` y confirmaciones críticas mediante `SweetAlert2`.
 

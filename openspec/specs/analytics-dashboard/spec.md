@@ -9,7 +9,8 @@ Trazabilidad: `HU-038`, `HU-039`, `HU-040`, `RF-11`, `S-07`.
   - Ingresos realizados (suma de `agreedPrice` en citas `completada`) e ingresos proyectados (citas activas no canceladas).
   - Ranking de servicios más solicitados (citas no canceladas agrupadas por servicio, orden descendente + desempate por nombre/uuid).
   - Ranking de clientes frecuentes (citas `completada` agrupadas por cliente).
-  - Serie temporal diaria para visualización dinámica en `Chart.js`.
+  - Serie temporal diaria para `Chart.js`, con cero en los días sin citas. Los extremos son días locales inclusivos. El panel admite hasta 366 días.
+  - La tasa de asistencia divide las citas completadas entre completadas más inasistencias. Se devuelve `null` si el denominador es cero.
 - Ejecución concurrente en servidor mediante `Promise.all`.
 
 ## Escenarios Clave
